@@ -473,10 +473,10 @@ async fn roll_back(state: &Arc<State>) {
     let Some(current) = state.boot().slot else {
         return;
     };
-    // Also with tryboot: a partial commit may already have pointed config.txt at this slot.
+    // Also with tryboot: a partial commit may already have pointed config.txt at this slot. The
+    // reboot happens even if this fails: the firmware or the boot counter still falls back.
     if let Err(e) = revert(current.other(), current) {
         error!("roll back: {e}");
-        return;
     }
     crate::shutdown::shutdown(state, crate::shutdown::Kind::Reboot).await;
 }

@@ -47,8 +47,6 @@ pub(crate) async fn shutdown(state: &Arc<State>, kind: Kind) {
             error!("power off: {e}");
         }
     }
-    // Only reached if the kernel refused: keep the device usable for another attempt.
-    state.shutting_down.store(false, Ordering::SeqCst);
 }
 
 fn update_idle(state: &State) -> bool {
