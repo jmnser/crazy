@@ -6,7 +6,8 @@ Paths are relative to the directory of `crazy.toml`. `crazy new` writes a workin
 hostname = "kitchen"          # Host name, also sent with DHCP.
 board = "pi3"                 # pi3, pi4, pi5, qemu-x86-64 or qemu-aarch64.
 address = "kitchen.lan"       # Optional. Where `crazy update` finds the device.
-commit_after_secs = 30        # Healthy time before a trial slot is committed.
+commit_after_secs = 30        # Wait before the first health check of a trial slot.
+trial_deadline_secs = 300     # A trial slot not committed by then is rolled back.
 
 [image]
 size = "2G"                   # Whole image. The persistent partition fills the rest.

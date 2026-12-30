@@ -49,10 +49,7 @@ fn main() {
         .and_then(|text| RuntimeConfig::parse(&text).map_err(|e| e.to_string()))
     {
         Ok(config) => config,
-        Err(e) => {
-            error!("read {}: {e}", crazy_core::RUNTIME_CONFIG_PATH);
-            halt();
-        }
+        Err(e) => fatal(&format!("read {}: {e}", crazy_core::RUNTIME_CONFIG_PATH)),
     };
     if let Err(e) = nix::unistd::sethostname(&config.hostname) {
         warn!("set hostname: {e}");
@@ -81,15 +78,12 @@ fn main() {
         .build()
     {
         Ok(rt) => rt,
-        Err(e) => {
-            error!("start async runtime: {e}");
-            halt();
-        }
+        Err(e) => fatal(&format!("start async runtime: {e}")),
     };
     let services = config.services.iter().cloned().map(Service::new).collect();
     let state = Arc::new(State::new(config, init_log, services, boot));
     runtime.block_on(run(state, perm_mounted));
-    halt();
+    fatal("init's main loop ended");
 }
 
 async fn run(state: Arc<State>, perm_mounted: bool) {
@@ -129,14 +123,27 @@ fn start_watchdog() {
             return;
         }
     };
-    match sys::watchdog_set_timeout(&file, 15) {
-        Ok(secs) => info!("hardware watchdog armed, {secs} s timeout"),
-        Err(e) => warn!("set watchdog timeout: {e}"),
-    }
+    let timeout = match sys::watchdog_set_timeout(&file, 15) {
+        Ok(secs) => secs,
+        Err(e) => {
+            warn!("set watchdog timeout: {e}");
+            return;
+        }
+    };
+    // Petting at half the timeout leaves room for a slow tick. Shorter timeouts reset too easily.
+    let Some(interval) = u64::try_from(timeout)
+        .ok()
+        .filter(|t| *t >= 2)
+        .map(|t| t / 2)
+    else {
+        warn!("watchdog timeout of {timeout} s is too short, leaving it disarmed");
+        return;
+    };
+    info!("hardware watchdog armed, {timeout} s timeout");
     tokio::spawn(async move {
         use std::io::Write;
         let mut file = file;
-        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        let mut tick = tokio::time::interval(Duration::from_secs(interval));
         loop {
             tick.tick().await;
             if let Err(e) = file.write_all(b"\0") {
@@ -146,8 +153,23 @@ fn start_watchdog() {
     });
 }
 
-/// Parks PID 1 forever, since exiting would panic the kernel.
-fn halt() -> ! {
+/// Handles an error that leaves init unable to run services: abandons a trial slot if this is
+/// one, then reboots after a pause that keeps the message readable on the console. Rebooting
+/// instead of parking lets the firmware or the boot counter fall back.
+fn fatal(message: &str) -> ! {
+    error!("{message}, rebooting in 10 s");
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let signature = crazy_core::boot::cmdline_value(&cmdline, crazy_core::CMDLINE_DISK)
+        .and_then(|s| u32::from_str_radix(s, 16).ok());
+    if let Some(disk) = signature.and_then(|sig| system::find_boot_disk(sig, DISK_TIMEOUT))
+        && system::mount_disk(&disk).0
+    {
+        update::abandon_trial(&cmdline);
+    }
+    std::thread::sleep(Duration::from_secs(10));
+    nix::unistd::sync();
+    let Err(e) = nix::sys::reboot::reboot(nix::sys::reboot::RebootMode::RB_AUTOBOOT);
+    error!("reboot: {e}");
     loop {
         std::thread::park();
     }

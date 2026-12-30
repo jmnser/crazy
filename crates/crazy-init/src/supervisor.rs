@@ -17,7 +17,7 @@ use crazy_core::config::{self, Restart};
 use nix::sys::signal::{Signal, killpg};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
-use tokio::io::AsyncBufReadExt;
+use tokio::io::AsyncBufReadExt as _;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout};
@@ -133,6 +133,7 @@ impl Service {
                 pid: None,
                 restarts: 0,
                 last_exit: None,
+                last_exit_success: None,
             }),
             config,
             log: logbuf::shared(LOG_BYTES),
@@ -169,15 +170,16 @@ pub(crate) async fn supervise(
     };
     let caps = service
         .config
+        .settings
         .capabilities
         .iter()
         .filter_map(|c| crazy_core::caps::number(c))
         .collect::<Vec<_>>();
     let home = prepare_home(&service.config, perm);
-    if service.config.wait_for_network {
+    if service.config.settings.wait_for_network {
         state.wait_for_network().await;
     }
-    if service.config.wait_for_clock {
+    if service.config.settings.wait_for_clock {
         state.wait_for_clock().await;
     }
 
@@ -206,6 +208,7 @@ pub(crate) async fn supervise(
                     s.state = ServiceState::Stopped;
                     s.pid = None;
                     s.last_exit = Some(exit.description.clone());
+                    s.last_exit_success = Some(exit.success);
                 });
                 if wait_for_start(&mut control).await == Control::Start {
                     failures = 0;
@@ -222,8 +225,9 @@ pub(crate) async fn supervise(
         service.update(|s| {
             s.pid = None;
             s.last_exit = Some(exit.description.clone());
+            s.last_exit_success = Some(exit.success);
         });
-        let again = match service.config.restart {
+        let again = match service.config.settings.restart {
             Restart::Always => true,
             Restart::OnFailure => !exit.success,
             Restart::Never => false,
@@ -273,8 +277,9 @@ fn prepare_home(config: &config::Service, perm: bool) -> String {
         return "/tmp".to_owned();
     }
     let dir = format!("/perm/{}", config.name);
-    let result = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::os::unix::fs::chown(&dir, Some(config.uid), Some(config.gid)));
+    let result = std::fs::create_dir_all(&dir).and_then(|()| {
+        std::os::unix::fs::chown(&dir, Some(config.settings.uid), Some(config.settings.gid))
+    });
     match result {
         Ok(()) => dir,
         Err(e) => {
@@ -297,17 +302,17 @@ fn start(
 ) -> std::io::Result<Running> {
     let config = &service.config;
     let mut cmd = Command::new(&config.path);
-    cmd.args(&config.args)
+    cmd.args(&config.settings.args)
         .env_clear()
         .env("PATH", crazy_core::SERVICES_DIR)
         .env("HOME", home)
         .env("CRAZY_SERVICE", &config.name)
-        .envs(&config.env)
+        .envs(&config.settings.env)
         .current_dir(if Path::new(home).is_dir() { home } else { "/" })
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (uid, gid, caps) = (config.uid, config.gid, caps.to_vec());
+    let (uid, gid, caps) = (config.settings.uid, config.settings.gid, caps.to_vec());
     // SAFETY: the closure only makes async-signal-safe syscalls and does not allocate.
     #[expect(unsafe_code, reason = "pre_exec runs between fork and exec")]
     unsafe {
@@ -349,6 +354,8 @@ async fn run_until_exit(
     loop {
         tokio::select! {
             exit = &mut running.exit => {
+                // Children the service left behind would hold its port and pipes on restart.
+                kill_group(running.pid);
                 return Outcome::Exited(exit.unwrap_or_else(|_| Exit {
                     success: false,
                     description: "lost exit status".to_owned(),
@@ -365,19 +372,26 @@ async fn run_until_exit(
     }
 }
 
-/// Sends SIGTERM to the process group, then SIGKILL after [`STOP_TIMEOUT`].
+/// Sends SIGTERM to the process group, then SIGKILL after [`STOP_TIMEOUT`] or once the leader
+/// is gone, so no child outlives the service.
 async fn stop(service: &Service, running: &mut Running) -> Exit {
     let pgid = Pid::from_raw(running.pid);
     let _ = killpg(pgid, Signal::SIGTERM);
     if let Ok(Ok(exit)) = timeout(STOP_TIMEOUT, &mut running.exit).await {
+        kill_group(running.pid);
         return exit;
     }
     warn!("{} ignored SIGTERM, killing it", service.config.name);
-    let _ = killpg(pgid, Signal::SIGKILL);
+    kill_group(running.pid);
     (&mut running.exit).await.unwrap_or(Exit {
         success: false,
         description: "killed".to_owned(),
     })
+}
+
+/// Kills what is left of a process group. An empty group is not an error.
+fn kill_group(pgid: i32) {
+    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
 }
 
 async fn capture(service: Arc<Service>, fd: OwnedFd) {
@@ -385,25 +399,28 @@ async fn capture(service: Arc<Service>, fd: OwnedFd) {
         return;
     };
     let mut reader = tokio::io::BufReader::new(pipe);
-    let mut buf = Vec::new();
+    let mut line = Vec::with_capacity(256);
     loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+        let chunk = match reader.fill_buf().await {
+            Ok([]) | Err(_) => return,
+            Ok(chunk) => chunk,
+        };
+        // Lines are cut at MAX_LINE, so output without newlines cannot grow PID 1's memory.
+        let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        let room = MAX_LINE.saturating_sub(line.len());
+        line.extend_from_slice(&chunk[..take.min(room)]);
+        reader.consume(take);
+        if done || line.len() >= MAX_LINE {
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end_matches(['\n', '\r']);
+            logbuf::console(format!("{}: {text}", service.config.name));
+            logbuf::push(&service.log, text.to_owned());
+            line.clear();
         }
-        let end = buf.len().min(MAX_LINE);
-        let line = String::from_utf8_lossy(&buf[..end]);
-        let line = line.trim_end_matches(['\n', '\r']);
-        eprintln_console(&service.config.name, line);
-        logbuf::push(&service.log, line.to_owned());
     }
-}
-
-/// Copies a service line to the console, prefixed with the service name.
-fn eprintln_console(name: &str, line: &str) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "{name}: {line}");
 }
 
 /// Stops all services in reverse order and waits for them to exit.

@@ -37,6 +37,8 @@ pub(crate) struct State {
     pub services: Vec<std::sync::Arc<Service>>,
     /// Held while an update is uploaded or activated, so two clients cannot interleave.
     pub update_lock: Mutex<()>,
+    /// Set once a reboot or power-off has started.
+    pub shutting_down: std::sync::atomic::AtomicBool,
     network: watch::Sender<bool>,
     clock: watch::Sender<bool>,
     addresses: Mutex<BTreeMap<String, String>>,
@@ -59,6 +61,7 @@ impl State {
             init_log,
             services,
             update_lock: Mutex::new(()),
+            shutting_down: std::sync::atomic::AtomicBool::new(false),
             addresses: Mutex::new(BTreeMap::new()),
             boot: Mutex::new(boot),
         }

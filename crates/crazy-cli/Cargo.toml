@@ -19,6 +19,7 @@ crazy-core.workspace = true
 crazy-image.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+libc.workspace = true
 serde.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

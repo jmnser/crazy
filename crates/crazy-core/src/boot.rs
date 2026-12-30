@@ -147,13 +147,14 @@ pub enum BootDecision {
 /// Decides how to treat this boot.
 ///
 /// Returns the decision and the state to write back, if it changed. `tryboot` is whether the
-/// firmware reports a one-shot trial boot.
+/// firmware reports a one-shot trial boot. `config_slot` is the slot `config.txt` names.
 #[must_use]
 pub fn decide(
     state: &BootState,
     current: Slot,
     board: Board,
     tryboot: bool,
+    config_slot: Option<Slot>,
 ) -> (BootDecision, Option<BootState>) {
     let Some(trial) = state.trial else {
         if current == state.committed {
@@ -172,12 +173,13 @@ pub fn decide(
     }
 
     if board.has_tryboot() {
-        if tryboot {
-            return (BootDecision::Trial, None);
+        // A commit interrupted after rewriting config.txt but before rewriting the state. Without
+        // that evidence, a missing tryboot flag is more likely a firmware that does not report it,
+        // so the slot still has to prove itself.
+        if !tryboot && config_slot == Some(trial) {
+            return (BootDecision::Normal, Some(BootState::new(trial)));
         }
-        // A normal boot of the trial slot means config.txt already points at it: a commit was
-        // interrupted after rewriting config.txt but before rewriting the state.
-        return (BootDecision::Normal, Some(BootState::new(trial)));
+        return (BootDecision::Trial, None);
     }
 
     let mut next = state.clone();
@@ -287,7 +289,7 @@ mod tests {
     fn normal_boot_keeps_state() {
         let state = BootState::new(Slot::A);
         assert_eq!(
-            decide(&state, Slot::A, Board::Pi3, false),
+            decide(&state, Slot::A, Board::Pi3, false, Some(Slot::A)),
             (BootDecision::Normal, None)
         );
     }
@@ -295,21 +297,27 @@ mod tests {
     #[test]
     fn manual_switch_is_accepted() {
         let state = BootState::new(Slot::A);
-        let (d, next) = decide(&state, Slot::B, Board::Pi4, false);
+        let (d, next) = decide(&state, Slot::B, Board::Pi4, false, Some(Slot::B));
         assert_eq!(d, BootDecision::Normal);
         assert_eq!(next.unwrap().committed, Slot::B);
     }
 
     #[test]
     fn tryboot_trial_waits_for_commit() {
-        let (d, next) = decide(&trial(Slot::A, 0), Slot::B, Board::Pi4, true);
+        let (d, next) = decide(&trial(Slot::A, 0), Slot::B, Board::Pi4, true, Some(Slot::A));
         assert_eq!(d, BootDecision::Trial);
         assert!(next.is_none());
     }
 
     #[test]
     fn firmware_fallback_records_failure() {
-        let (d, next) = decide(&trial(Slot::A, 0), Slot::A, Board::Pi4, false);
+        let (d, next) = decide(
+            &trial(Slot::A, 0),
+            Slot::A,
+            Board::Pi4,
+            false,
+            Some(Slot::A),
+        );
         assert_eq!(d, BootDecision::FellBack { failed: Slot::B });
         let next = next.unwrap();
         assert_eq!(next.trial, None);
@@ -318,20 +326,39 @@ mod tests {
 
     #[test]
     fn interrupted_commit_completes() {
-        let (d, next) = decide(&trial(Slot::A, 0), Slot::B, Board::Pi4, false);
+        let (d, next) = decide(
+            &trial(Slot::A, 0),
+            Slot::B,
+            Board::Pi4,
+            false,
+            Some(Slot::B),
+        );
         assert_eq!(d, BootDecision::Normal);
         assert_eq!(next.unwrap(), BootState::new(Slot::B));
+    }
+
+    #[test]
+    fn missing_tryboot_flag_still_needs_health_check() {
+        let (d, next) = decide(
+            &trial(Slot::A, 0),
+            Slot::B,
+            Board::Pi4,
+            false,
+            Some(Slot::A),
+        );
+        assert_eq!(d, BootDecision::Trial);
+        assert!(next.is_none());
     }
 
     #[test]
     fn boot_counter_rolls_back_after_max_boots() {
         let mut state = trial(Slot::A, 0);
         for _ in 0..MAX_TRIAL_BOOTS {
-            let (d, next) = decide(&state, Slot::B, Board::Pi3, false);
+            let (d, next) = decide(&state, Slot::B, Board::Pi3, false, Some(Slot::B));
             assert_eq!(d, BootDecision::Trial);
             state = next.unwrap();
         }
-        let (d, next) = decide(&state, Slot::B, Board::Pi3, false);
+        let (d, next) = decide(&state, Slot::B, Board::Pi3, false, Some(Slot::B));
         assert_eq!(d, BootDecision::RollBack { failed: Slot::B });
         let next = next.unwrap();
         assert_eq!(next.committed, Slot::A);

@@ -32,7 +32,7 @@ pub(crate) struct Vm<'a> {
 pub(crate) fn run(vm: &Vm<'_>) -> Result<()> {
     let work = tempfile::tempdir().context("create temporary directory")?;
     loop {
-        let plan = next_boot(vm.image, work.path())?;
+        let plan = boot_plan(vm.image, work.path())?;
         let kind = if plan.tryboot { " (tryboot)" } else { "" };
         out!(
             "booting slot {}{kind}, API on http://localhost:{}",
@@ -45,9 +45,14 @@ pub(crate) fn run(vm: &Vm<'_>) -> Result<()> {
         if !status.success() {
             bail!("QEMU exited with {status}");
         }
-        if !next_boot_requested(vm.image)? {
-            out!("guest stopped");
-            return Ok(());
+        match next_boot(vm.image)? {
+            NextBoot::Requested => {}
+            // A panic or watchdog reset during a trial: hardware would reset and fall back.
+            NextBoot::Reset => out!("guest reset during a trial boot, falling back"),
+            NextBoot::Stop => {
+                out!("guest stopped");
+                return Ok(());
+            }
         }
     }
 }
@@ -60,16 +65,33 @@ fn open_image(image: &Path) -> Result<File> {
         .with_context(|| format!("open {}", image.display()))
 }
 
-fn next_boot_requested(image: &Path) -> Result<bool> {
+enum NextBoot {
+    /// The guest rebooted through init.
+    Requested,
+    /// The guest died during a trial boot, as a kernel panic or a watchdog reset would.
+    Reset,
+    /// The guest powered off or QEMU was quit.
+    Stop,
+}
+
+fn next_boot(image: &Path) -> Result<NextBoot> {
     let mut file = open_image(image)?;
     let fs = disk::open_boot(&mut file)?;
     let requested = fs.read(boot::NEXT_BOOT_MARKER)?.is_some();
+    let in_trial = fs
+        .read(boot::STATE_FILE)?
+        .and_then(|s| boot::BootState::parse(&String::from_utf8_lossy(&s)).ok())
+        .is_some_and(|s| s.trial.is_some());
     fs.close()?;
-    Ok(requested)
+    Ok(match (requested, in_trial) {
+        (true, _) => NextBoot::Requested,
+        (false, true) => NextBoot::Reset,
+        (false, false) => NextBoot::Stop,
+    })
 }
 
 /// Reads the firmware config like the Pi firmware and extracts the chosen slot's files.
-fn next_boot(image: &Path, work: &Path) -> Result<BootPlan> {
+fn boot_plan(image: &Path, work: &Path) -> Result<BootPlan> {
     let mut file = open_image(image)?;
     let fs = disk::open_boot(&mut file)?;
     let marker = fs.read(boot::NEXT_BOOT_MARKER)?;

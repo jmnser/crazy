@@ -2,7 +2,8 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Keeps the newest lines up to a byte budget.
 #[derive(Debug)]
@@ -64,6 +65,29 @@ pub(crate) fn text(log: &SharedLog) -> String {
     log.lock().unwrap_or_else(PoisonError::into_inner).text()
 }
 
+/// Writes a line to the console from a dedicated thread. A slow serial console or a stopped
+/// terminal must not block the runtime that pets the watchdog, so lines are dropped when the
+/// queue is full.
+pub(crate) fn console(line: String) {
+    static QUEUE: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = sync_channel::<String>(1024);
+        std::thread::Builder::new()
+            .name("console".to_owned())
+            .spawn(move || {
+                let mut err = io::stderr();
+                for line in rx {
+                    let _ = writeln!(err, "{line}");
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    if let Some(tx) = queue {
+        let _ = tx.try_send(line);
+    }
+}
+
 /// `tracing` writer that copies init's own log to the console and to a [`SharedLog`].
 #[derive(Clone)]
 pub(crate) struct TeeWriter {
@@ -78,17 +102,16 @@ impl TeeWriter {
 
 impl Write for TeeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // Console errors are ignored: a missing console must not stop init.
-        let _ = io::stderr().write_all(buf);
         let text = String::from_utf8_lossy(buf);
         for line in text.lines() {
+            console(line.to_owned());
             push(&self.log, line.to_owned());
         }
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        io::stderr().flush()
+        Ok(())
     }
 }
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Boots a fresh appliance in QEMU, pushes an A/B update and checks that it is committed.
+# Boots a fresh appliance in QEMU, pushes an A/B update and checks that it is committed, then
+# pushes a broken update and checks that the device rolls back.
 #
 # Usage: scripts/e2e-qemu.sh [kernel-image] [modules-dir]
 # Without arguments, it uses the newest kernel in /usr/lib/modules or /boot.
@@ -10,7 +11,10 @@ work=$(mktemp -d)
 port=${CRAZY_E2E_PORT:-18080}
 qemu_pid=
 cleanup() {
-    [[ -n $qemu_pid ]] && kill "$qemu_pid" 2>/dev/null || true
+    if [[ -n $qemu_pid ]]; then
+        pkill -P "$qemu_pid" 2>/dev/null || true
+        kill "$qemu_pid" 2>/dev/null || true
+    fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -31,8 +35,8 @@ crazy=$repo/target/release/crazy
 cd "$work/demo"
 sed -i "s|^image = .*|image = \"$kernel\"|; s|^modules_dir = .*|modules_dir = \"$modules\"|" crazy.toml
 printf '\n[init]\npath = "%s"\n' "$repo" >> crazy.toml
-# Keeps the trial window short. The health check still needs two consecutive passes.
-sed -i 's/^board = .*/&\ncommit_after_secs = 5/' crazy.toml
+# Short trial windows keep the rollback case fast.
+sed -i 's/^board = .*/&\ncommit_after_secs = 5\ntrial_deadline_secs = 40/' crazy.toml
 
 "$crazy" build
 "$crazy" run --port "$port" > "$work/console.log" 2>&1 < /dev/null &
@@ -54,4 +58,14 @@ grep -q '^slot b ' "$work/status"
 
 "$crazy" logs hello -a "localhost:$port" | grep -q 'listening on port'
 curl -fs -o /dev/null "http://localhost:$port/" && { echo "status page accepted a request without token"; exit 1; }
+
+# Port 443 needs CAP_NET_BIND_SERVICE, so the service crash-loops as uid 1000.
+sed -i 's/"--port", "8081"/"--port", "443"/' crazy.toml
+if "$crazy" update -a "localhost:$port" 2>&1 | tee "$work/update.log"; then
+    echo "broken update was committed"; exit 1
+fi
+grep -q 'rolled back' "$work/update.log"
+"$crazy" status -a "localhost:$port" | tee "$work/status"
+grep -q '^slot b ' "$work/status"
+grep -q 'slot a failed its last trial boot' "$work/status"
 echo "e2e: OK"

@@ -45,6 +45,8 @@ pub struct ServiceStatus {
     pub restarts: u64,
     /// How the last run ended, for example `exit status 1` or `signal 9`.
     pub last_exit: Option<String>,
+    /// Whether the last run exited with status 0.
+    pub last_exit_success: Option<bool>,
 }
 
 /// Lifecycle state of a service.

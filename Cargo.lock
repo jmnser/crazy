@@ -312,6 +312,7 @@ dependencies = [
  "crazy-image",
  "getrandom",
  "hex",
+ "libc",
  "serde",
  "sha2",
  "tempfile",

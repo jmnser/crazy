@@ -40,8 +40,8 @@ flowchart LR
   capabilities they list, for example `CAP_NET_BIND_SERVICE`.
 * **Persistent storage per service.** Each service gets `/perm/<name>` on an ext4 partition.
 * **No secrets in the image.** The device only stores the SHA-256 of its access token.
-* **Hardware watchdog and boot-time clock floor.** A hung system resets itself, and boards
-  without a real-time clock never start in 1970.
+* **Hardware watchdog and boot-time clock floor.** Once init runs, a hung system resets
+  itself, and boards without a real-time clock never start in 1970.
 * **Observability.** A status page, logs per service, a JSON API and Prometheus metrics.
 * **Fast local loop.** `crazy run` boots an image in QEMU, including A/B updates and rollback.
 * **Reproducible builds.** The initramfs and update archives have fixed timestamps, and the

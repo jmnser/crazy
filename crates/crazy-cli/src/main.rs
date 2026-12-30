@@ -335,21 +335,26 @@ fn update(args: &DeviceArgs, no_reboot: bool) -> Result<()> {
     }
     device.post("/api/reboot")?;
     out!("rebooting");
-    wait_for_commit(&device, &info.version, target, config.commit_after_secs)
+    wait_for_commit(&device, &info.version, target, config.trial_deadline_secs)
 }
 
 fn wait_for_commit(
     device: &Device,
     version: &str,
     target: crazy_core::boot::Slot,
-    commit_after: u64,
+    trial_deadline: u64,
 ) -> Result<()> {
-    // The health window plus time for rebooting and a possible rollback.
-    let deadline = Instant::now() + Duration::from_secs(commit_after + 420);
+    let rebooted_at = Instant::now();
+    // The trial deadline plus time for two reboots.
+    let deadline = rebooted_at + Duration::from_secs(trial_deadline + 180);
     let mut seen_trial = false;
     std::thread::sleep(Duration::from_secs(3));
     while Instant::now() < deadline {
-        if let Ok(status) = device.status() {
+        let status = device.status();
+        // Answers from before the reboot say nothing about the update.
+        if let Ok(status) = status
+            && Duration::from_secs(status.uptime_secs) < rebooted_at.elapsed()
+        {
             if status.version == version && status.slot == Some(target) {
                 if !status.trial {
                     out!("slot {target} is committed, {version} is live");

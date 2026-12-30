@@ -82,14 +82,7 @@ fn initramfs(config: &Config, bins: &Binaries, info: &BuildInfo) -> Result<Initr
         services.push(Service {
             name: name.clone(),
             path,
-            args: service.args.clone(),
-            env: service.env.clone(),
-            restart: service.restart,
-            uid: service.uid,
-            gid: service.gid,
-            capabilities: service.capabilities.clone(),
-            wait_for_network: service.wait_for_network,
-            wait_for_clock: service.wait_for_clock,
+            settings: service.settings.clone(),
         });
     }
     let runtime = RuntimeConfig {
@@ -107,6 +100,7 @@ fn initramfs(config: &Config, bins: &Binaries, info: &BuildInfo) -> Result<Initr
         },
         build_epoch: info.epoch,
         commit_after_secs: config.commit_after_secs,
+        trial_deadline_secs: config.trial_deadline_secs,
         services,
     };
     fs.file(

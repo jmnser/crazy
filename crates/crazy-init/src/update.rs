@@ -1,7 +1,8 @@
 //! A/B updates on the device: boot-time decisions, installing, activating and committing.
 //!
-//! See `docs/updates.md` for the flow. Every file on the boot partition is replaced by writing
-//! a temporary file, syncing it and renaming it, so a power cut leaves the old or the new file.
+//! See `docs/updates.md` for the flow. Files on the boot partition are replaced by writing a
+//! synced temporary file and renaming it. FAT has no journal, so this narrows the window for a
+//! power cut but cannot close it.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -20,14 +21,17 @@ use crate::state::{BootInfo, State};
 
 /// Mount point of the boot partition.
 const BOOT: &str = "/boot";
-/// How long a trial slot may stay unhealthy before init rolls it back.
-const HEALTH_DEADLINE: Duration = Duration::from_secs(300);
+/// Consecutive healthy checks, [`CHECK_INTERVAL`] apart, before a trial slot is committed.
+const HEALTHY_CHECKS: u32 = 3;
+const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// Upper bound for an uploaded slot archive.
+const MAX_UPLOAD: u64 = 1 << 30;
 
 fn boot_path(rel: &str) -> PathBuf {
     Path::new(BOOT).join(rel)
 }
 
-/// Writes `data` to `path` atomically.
+/// Replaces `path` with `data` through a synced temporary file.
 fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     if let Some(parent) = path.parent() {
@@ -81,19 +85,50 @@ pub(crate) fn on_boot(
     disk_signature: Option<u32>,
 ) -> BootInfo {
     let slot = boot::cmdline_value(cmdline, crazy_core::CMDLINE_SLOT).and_then(|s| s.parse().ok());
+    let tryboot = tryboot_active(cmdline);
     let mut info = BootInfo {
         slot,
         boot_mounted,
         disk_signature,
         ..BootInfo::default()
     };
-    let (Some(current), true) = (slot, boot_mounted) else {
+    let Some(current) = slot.filter(|_| boot_mounted) else {
+        if slot.is_some() && tryboot && board.has_tryboot() {
+            // A trial kernel that cannot reach its boot partition can never be committed. A
+            // normal reboot makes the firmware fall back to config.txt.
+            error!("trial boot without a boot partition, rebooting to the committed slot");
+            std::thread::sleep(Duration::from_secs(10));
+            crate::shutdown::reboot_now(board, false);
+        }
         info!("not booted from a crazyOS boot partition, updates are disabled");
         return info;
     };
     let state = read_state().unwrap_or_else(|| BootState::new(current));
+    let config_slot = fs::read_to_string(boot_path(boot::CONFIG_TXT))
+        .ok()
+        .and_then(|c| boot::parse_config_txt(&c));
     info.last_failed = state.last_failed;
-    let (decision, next) = boot::decide(&state, current, board, tryboot_active(cmdline));
+    let (decision, next) = boot::decide(&state, current, board, tryboot, config_slot);
+    if let BootDecision::RollBack { failed } = decision {
+        error!(
+            "slot {failed} failed {} trial boots, rolling back",
+            boot::MAX_TRIAL_BOOTS
+        );
+        // config.txt first: a state without a trial but config.txt still on the failed slot
+        // would look like a manual switch and commit the failed slot.
+        match write_config_txt(boot::CONFIG_TXT, state.committed) {
+            Ok(()) => {
+                if let Some(next) = &next
+                    && let Err(e) = write_state(next)
+                {
+                    error!("write boot state: {e}");
+                }
+                crate::shutdown::reboot_now(board, false);
+            }
+            Err(e) => error!("roll back config.txt: {e}"),
+        }
+        return info;
+    }
     if let Some(next) = &next {
         if let Err(e) = write_state(next) {
             warn!("write boot state: {e}");
@@ -109,19 +144,37 @@ pub(crate) fn on_boot(
         BootDecision::FellBack { failed } => {
             warn!("slot {failed} failed its trial boot, back on slot {current}");
         }
-        BootDecision::RollBack { failed } => {
-            error!(
-                "slot {failed} failed {} trial boots, rolling back",
-                boot::MAX_TRIAL_BOOTS
-            );
-            if let Err(e) = write_config_txt(boot::CONFIG_TXT, state.committed) {
-                error!("roll back config.txt: {e}");
-            } else {
-                crate::shutdown::reboot_now(board, false);
-            }
-        }
+        BootDecision::RollBack { .. } => {}
     }
     info
+}
+
+/// Rolls back the running slot if it is an uncommitted trial. For fatal startup errors, before
+/// services or the API exist.
+pub(crate) fn abandon_trial(cmdline: &str) {
+    let current: Option<Slot> =
+        boot::cmdline_value(cmdline, crazy_core::CMDLINE_SLOT).and_then(|s| s.parse().ok());
+    let Some(state) = read_state() else {
+        return;
+    };
+    let (Some(current), Some(trial)) = (current, state.trial) else {
+        return;
+    };
+    if current != trial {
+        return;
+    }
+    if let Err(e) = write_config_txt(boot::CONFIG_TXT, state.committed) {
+        error!("abandon trial slot {current}: {e}");
+        return;
+    }
+    let next = BootState {
+        last_failed: Some(current),
+        ..BootState::new(state.committed)
+    };
+    match write_state(&next) {
+        Ok(()) => warn!("abandoned trial slot {current}"),
+        Err(e) => error!("abandon trial slot {current}: {e}"),
+    }
 }
 
 /// Errors returned to API clients.
@@ -150,14 +203,26 @@ pub(crate) fn target_slot(state: &State) -> Result<Slot, UpdateError> {
 }
 
 fn lock_updates(state: &State) -> Result<std::sync::MutexGuard<'_, ()>, UpdateError> {
-    match state.update_lock.try_lock() {
-        Ok(guard) => Ok(guard),
+    let guard = match state.update_lock.try_lock() {
+        Ok(guard) => guard,
         // The guarded value is `()`, so a panic in an earlier holder leaves nothing broken.
-        Err(std::sync::TryLockError::Poisoned(p)) => Ok(p.into_inner()),
-        Err(std::sync::TryLockError::WouldBlock) => Err(UpdateError::Conflict(
-            "another update is in progress".to_owned(),
-        )),
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err(UpdateError::Conflict(
+                "another update is in progress".to_owned(),
+            ));
+        }
+    };
+    // Checked under the lock: shutdown sets the flag, then waits for the lock to be free.
+    if state
+        .shutting_down
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err(UpdateError::Conflict(
+            "the device is shutting down".to_owned(),
+        ));
     }
+    Ok(guard)
 }
 
 /// Hashes everything read through it.
@@ -188,17 +253,27 @@ pub(crate) fn install(
         |what: &str, e: &dyn std::fmt::Display| UpdateError::Internal(format!("{what}: {e}"));
     deactivate(state, target).map_err(|e| internal("deactivate pending slot", &e))?;
 
+    // The inactive slot is never booted again, so it makes room on the partition first.
+    let dest = boot_path(target.as_str());
     let staging = boot_path(&format!("{target}.new"));
-    if staging.exists() {
-        fs::remove_dir_all(&staging).map_err(|e| internal("remove old staging dir", &e))?;
+    for dir in [&dest, &staging] {
+        if dir.exists() {
+            fs::remove_dir_all(dir).map_err(|e| internal("remove inactive slot", &e))?;
+        }
     }
     let mut reader = HashingReader {
-        inner: archive,
+        inner: archive.take(MAX_UPLOAD + 1),
         hasher: Sha256::new(),
     };
     let unpacked = crazy_image::slot::unpack(&mut reader, &staging);
-    // Drain the rest so the hash covers the whole upload, including anything after the trailer.
-    let drained = io::copy(&mut reader, &mut io::sink());
+    // Drain the padding after the trailer so the hash covers the whole upload.
+    let drained = io::copy(&mut (&mut reader).take(1 << 20), &mut io::sink());
+    if reader.inner.limit() == 0 {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(UpdateError::BadRequest(format!(
+            "upload larger than {MAX_UPLOAD} bytes"
+        )));
+    }
     let cleanup = || {
         let _ = fs::remove_dir_all(&staging);
     };
@@ -246,10 +321,6 @@ pub(crate) fn install(
     write_atomic(&cmdline_path, format!("{cmdline}\n").as_bytes())
         .map_err(|e| internal("write cmdline", &e))?;
 
-    let dest = boot_path(target.as_str());
-    if dest.exists() {
-        fs::remove_dir_all(&dest).map_err(|e| internal("remove old slot", &e))?;
-    }
     fs::rename(&staging, &dest).map_err(|e| internal("move slot into place", &e))?;
     nix::unistd::sync();
     info!("installed slot {target} ({bytes} bytes)");
@@ -258,11 +329,15 @@ pub(crate) fn install(
 
 /// Undoes an activation of `target` that has not been booted yet, so it can be overwritten.
 fn deactivate(state: &State, target: Slot) -> io::Result<()> {
-    let mut boot = state.boot();
-    if boot.activated != Some(target) {
+    // Copied out, so the lock is not held across slow writes to the SD card.
+    let (activated, slot) = {
+        let boot = state.boot();
+        (boot.activated, boot.slot)
+    };
+    if activated != Some(target) {
         return Ok(());
     }
-    if let Some(current) = boot.slot {
+    if let Some(current) = slot {
         write_config_txt(boot::CONFIG_TXT, current)?;
         let _ = fs::remove_file(boot_path(boot::TRYBOOT_TXT));
         let mut next = read_state().unwrap_or_else(|| BootState::new(current));
@@ -270,7 +345,7 @@ fn deactivate(state: &State, target: Slot) -> io::Result<()> {
         next.trial_boots = 0;
         write_state(&next)?;
     }
-    boot.activated = None;
+    state.boot().activated = None;
     Ok(())
 }
 
@@ -318,21 +393,26 @@ pub(crate) fn write_next_boot_marker(tryboot: bool) -> io::Result<()> {
 /// Commits a trial slot once all services are healthy, or rolls it back. Runs on trial boots.
 pub(crate) async fn watch_trial(state: Arc<State>) {
     sleep(Duration::from_secs(state.config.commit_after_secs)).await;
-    let deadline = Instant::now() + HEALTH_DEADLINE;
+    let deadline = Instant::now() + Duration::from_secs(state.config.trial_deadline_secs);
     let mut restarts = total_restarts(&state);
+    let mut passes = 0;
     loop {
+        sleep(CHECK_INTERVAL).await;
         let now = total_restarts(&state);
-        if healthy(&state) && now == restarts {
-            commit(&state);
+        passes = if healthy(&state) && now == restarts {
+            passes + 1
+        } else {
+            0
+        };
+        restarts = now;
+        if passes >= HEALTHY_CHECKS && commit(&state) {
             return;
         }
-        restarts = now;
         if Instant::now() >= deadline {
-            error!("trial slot stayed unhealthy for {HEALTH_DEADLINE:?}, rolling back");
+            error!("trial slot was not committed in time, rolling back");
             roll_back(&state).await;
             return;
         }
-        sleep(Duration::from_secs(5)).await;
     }
 }
 
@@ -340,29 +420,29 @@ fn total_restarts(state: &State) -> u64 {
     state.services.iter().map(|s| s.status().restarts).sum()
 }
 
-/// Healthy means every long-running service is running and one-shot jobs succeeded.
+/// Healthy means every service that should run is running, and the others exited cleanly.
 fn healthy(state: &State) -> bool {
     state.services.iter().all(|s| {
         let status = s.status();
-        match s.config.restart {
-            Restart::Never => {
-                status.state == ServiceState::Running
-                    || status.last_exit.as_deref() == Some("exit status 0")
-            }
-            Restart::Always | Restart::OnFailure => status.state == ServiceState::Running,
+        let running = status.state == ServiceState::Running;
+        let done = status.state == ServiceState::Stopped && status.last_exit_success == Some(true);
+        match s.config.settings.restart {
+            Restart::Always => running,
+            Restart::OnFailure | Restart::Never => running || done,
         }
     })
 }
 
-fn commit(state: &State) {
+/// Makes the running trial slot the committed one. Returns whether that worked.
+fn commit(state: &State) -> bool {
     let Some(current) = state.boot().slot else {
-        return;
+        return false;
     };
     if state.config.board.has_tryboot()
         && let Err(e) = write_config_txt(boot::CONFIG_TXT, current)
     {
         error!("commit slot {current}: {e}");
-        return;
+        return false;
     }
     let last_failed = read_state().and_then(|s| s.last_failed);
     let next = BootState {
@@ -371,11 +451,12 @@ fn commit(state: &State) {
     };
     if let Err(e) = write_state(&next) {
         error!("commit slot {current}: {e}");
-        return;
+        return false;
     }
     let _ = fs::remove_file(boot_path(boot::TRYBOOT_TXT));
     state.boot().trial = false;
     info!("committed slot {current}");
+    true
 }
 
 async fn roll_back(state: &Arc<State>) {

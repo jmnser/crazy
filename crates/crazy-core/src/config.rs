@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::board::Board;
 
 /// Everything init needs to know, in [`crate::RUNTIME_CONFIG_PATH`].
+///
+/// Unknown fields are ignored, so an init that is older than the build tool still boots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     /// The board the image was built for.
     pub board: Board,
@@ -35,6 +36,9 @@ pub struct RuntimeConfig {
     /// Seconds a trial slot must run healthy before init commits it.
     #[serde(default = "default_commit_after")]
     pub commit_after_secs: u64,
+    /// Seconds after boot by which a trial slot must be committed, or it is rolled back.
+    #[serde(default = "default_trial_deadline")]
+    pub trial_deadline_secs: u64,
     /// Supervised services.
     #[serde(default, rename = "service")]
     pub services: Vec<Service>,
@@ -44,9 +48,12 @@ const fn default_commit_after() -> u64 {
     30
 }
 
+const fn default_trial_deadline() -> u64 {
+    300
+}
+
 /// Network settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Network {
     /// Interfaces to configure with DHCP (IPv4).
     pub dhcp: Vec<String>,
@@ -62,7 +69,6 @@ impl Default for Network {
 
 /// The management HTTP server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Http {
     /// Address to listen on.
     pub listen: SocketAddr,
@@ -83,14 +89,21 @@ pub enum Restart {
     Never,
 }
 
-/// A supervised service.
+/// A supervised service in the image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Service {
     /// Unique name, used in the API and the logs.
     pub name: String,
     /// Absolute path of the binary inside the initramfs.
     pub path: String,
+    /// How the service runs.
+    #[serde(flatten)]
+    pub settings: ServiceSettings,
+}
+
+/// How a service runs. `crazy.toml` and the runtime config share these keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceSettings {
     /// Command line arguments.
     #[serde(default)]
     pub args: Vec<String>,
@@ -156,8 +169,8 @@ mod tests {
         assert_eq!(config.network.dhcp, ["eth0"]);
         assert_eq!(config.commit_after_secs, 30);
         let service = &config.services[0];
-        assert_eq!((service.uid, service.gid), (1000, 1000));
-        assert_eq!(service.restart, Restart::Always);
+        assert_eq!((service.settings.uid, service.settings.gid), (1000, 1000));
+        assert_eq!(service.settings.restart, Restart::Always);
         assert_eq!(
             RuntimeConfig::parse(&config.render().unwrap()).unwrap(),
             config
@@ -165,17 +178,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_fields() {
-        let err = RuntimeConfig::parse(
+    fn ignores_unknown_fields() {
+        let config = RuntimeConfig::parse(
             r#"
             board = "pi3"
             hostname = "crazy"
             version = "1"
-            typo = 1
+            newer_field = 1
             http = { listen = "[::]:80", token_sha256 = "00" }
             "#,
         )
-        .unwrap_err();
-        assert!(err.to_string().contains("typo"));
+        .unwrap();
+        assert_eq!(config.hostname, "crazy");
     }
 }

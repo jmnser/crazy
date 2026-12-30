@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Request, State as AxumState};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
@@ -68,6 +68,10 @@ fn router(state: AppState) -> Router {
 }
 
 async fn auth(AxumState(state): AxumState<AppState>, request: Request, next: Next) -> Response {
+    let safe = matches!(*request.method(), Method::GET | Method::HEAD);
+    if !safe && cross_origin(request.headers()) {
+        return (StatusCode::FORBIDDEN, "cross-origin request refused\n").into_response();
+    }
     let token = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -85,6 +89,20 @@ async fn auth(AxumState(state): AxumState<AppState>, request: Request, next: Nex
         "missing or wrong access token\n",
     )
         .into_response()
+}
+
+/// Whether a request comes from another site's page. Browsers resend cached Basic credentials
+/// with forms that other sites submit, so state-changing requests must come from this origin.
+fn cross_origin(headers: &HeaderMap) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if let Some(site) = header("sec-fetch-site") {
+        return !matches!(site, "same-origin" | "none");
+    }
+    match (header("origin"), header("host")) {
+        (Some(origin), Some(host)) => origin.split_once("://").map(|(_, h)| h) != Some(host),
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 /// Extracts the token from a Bearer or Basic `Authorization` header.
@@ -400,6 +418,31 @@ mod tests {
         assert!(!token_matches("wrong", &hash));
         assert!(!token_matches("s3cret", "not-hex"));
         assert_eq!(token_from_header("Digest x"), None);
+    }
+
+    #[test]
+    fn refuses_cross_origin_requests() {
+        let headers = |pairs: &[(&'static str, &'static str)]| {
+            let mut map = HeaderMap::new();
+            for (k, v) in pairs {
+                map.insert(*k, v.parse().unwrap());
+            }
+            map
+        };
+        assert!(!cross_origin(&headers(&[])));
+        assert!(!cross_origin(&headers(&[(
+            "sec-fetch-site",
+            "same-origin"
+        )])));
+        assert!(cross_origin(&headers(&[("sec-fetch-site", "cross-site")])));
+        assert!(!cross_origin(&headers(&[
+            ("origin", "http://kitchen"),
+            ("host", "kitchen")
+        ])));
+        assert!(cross_origin(&headers(&[
+            ("origin", "http://evil.example"),
+            ("host", "kitchen")
+        ])));
     }
 
     #[test]

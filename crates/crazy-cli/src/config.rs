@@ -1,12 +1,11 @@
 //! `crazy.toml`, the description of one appliance.
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use crazy_core::board::Board;
-use crazy_core::config::Restart;
+use crazy_core::config::ServiceSettings;
 use serde::Deserialize;
 
 /// The parsed `crazy.toml`, with paths resolved against its directory.
@@ -32,6 +31,9 @@ pub(crate) struct Config {
     /// Seconds a trial slot must run healthy before the device commits it.
     #[serde(default = "default_commit_after")]
     pub commit_after_secs: u64,
+    /// Seconds after boot by which a trial slot must be committed, or it is rolled back.
+    #[serde(default = "default_trial_deadline")]
+    pub trial_deadline_secs: u64,
     #[serde(default, rename = "service")]
     pub services: Vec<Service>,
     /// Directory of `crazy.toml`. Not part of the file.
@@ -41,6 +43,10 @@ pub(crate) struct Config {
 
 const fn default_commit_after() -> u64 {
     30
+}
+
+const fn default_trial_deadline() -> u64 {
+    300
 }
 
 /// Disk image settings.
@@ -140,33 +146,15 @@ pub(crate) struct Source {
     pub binary: Option<PathBuf>,
 }
 
-/// A supervised service.
+/// A supervised service: where its binary comes from and how it runs.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Service {
     pub name: String,
     #[serde(flatten)]
     pub source: Source,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    #[serde(default)]
-    pub restart: Restart,
-    #[serde(default = "default_id")]
-    pub uid: u32,
-    #[serde(default = "default_id")]
-    pub gid: u32,
-    #[serde(default)]
-    pub capabilities: Vec<String>,
-    #[serde(default)]
-    pub wait_for_network: bool,
-    #[serde(default)]
-    pub wait_for_clock: bool,
-}
-
-const fn default_id() -> u32 {
-    1000
+    #[serde(flatten)]
+    pub settings: ServiceSettings,
 }
 
 impl Config {
@@ -214,7 +202,7 @@ impl Config {
             if !names.insert(&service.name) {
                 bail!("service {:?} is defined twice", service.name);
             }
-            for cap in &service.capabilities {
+            for cap in &service.settings.capabilities {
                 if crazy_core::caps::number(cap).is_none() {
                     bail!("service {}: unknown capability {cap:?}", service.name);
                 }
@@ -240,6 +228,9 @@ impl Config {
                 "board {} needs kernel.firmware_dir with the Raspberry Pi firmware",
                 self.board
             );
+        }
+        if self.trial_deadline_secs <= self.commit_after_secs {
+            bail!("trial_deadline_secs must be larger than commit_after_secs");
         }
         if !self.kernel.modules.is_empty() && self.kernel.modules_dir.is_none() {
             bail!("kernel.modules needs kernel.modules_dir");
@@ -317,6 +308,14 @@ mod tests {
         );
         assert_eq!(ok.address(), "localhost:8080");
         assert!(parse(&format!("{base}[[service]]\nname = \"x\"\n")).is_err());
+        assert!(
+            parse(&format!(
+                "{base}[[service]]\nname = \"x\"\npath = \"a\"\nrestrat = \"never\"\n"
+            ))
+            .is_err()
+        );
+        let full = parse(&format!("{base}[[service]]\nname = \"x\"\npath = \"a\"\nrestart = \"never\"\nuid = 0\nenv = {{ A = \"1\" }}\n")).unwrap();
+        assert_eq!(full.services[0].settings.uid, 0);
         assert!(
             parse(&format!(
                 "{base}[[service]]\nname = \"x\"\npath = \"a\"\ncapabilities = [\"CAP_NOPE\"]\n"
