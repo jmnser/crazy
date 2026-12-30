@@ -1,54 +1,119 @@
-# rust-template
+<p align="center"><img src="docs/logo.svg" alt="crazyOS" width="560"></p>
 
-GitHub template for new Rust repositories. It sets up a Cargo workspace with a strict, central lint
-policy and a CI pipeline that enforces it.
+# crazyOS
 
-## Use it
+crazyOS turns a Raspberry Pi into a single-purpose appliance that runs your Rust programs and
+nothing else. There is no shell, no package manager and no distribution to maintain: the whole
+system is a Linux kernel, one init process written in Rust, and your services.
 
-```sh
-gh repo create <name> --template jmnser/rust-template --public --clone
+```mermaid
+flowchart LR
+    dev(["crazy build / crazy update"]):::primary
+    subgraph device["Raspberry Pi"]
+        direction TB
+        init("crazy-init (PID 1)"):::secondary
+        svc1("your service"):::tertiary
+        svc2("your service"):::tertiary
+        api("HTTP API :80"):::secondary
+        init --> svc1 & svc2
+        init --- api
+    end
+    dev -- "image or OTA update" --> api
+
+    classDef primary fill:#6750A4,stroke:#6750A4,color:#FFFFFF
+    classDef secondary fill:#E8DEF8,stroke:#625B71,color:#1D192B
+    classDef tertiary fill:#FFD8E4,stroke:#7D5260,color:#31111D
+    style device fill:#FEF7FF,stroke:#CAC4D0,color:#1D1B20
 ```
 
-Then rename `crates/example`, set `rust-version` and the license in `Cargo.toml`, and update the
-copyright holder and year in `LICENSE-MIT`.
+## Features
 
-## What it enforces
+* **Rust services as the normal case.** List a Cargo package, a Git repository or a prebuilt
+  binary in `crazy.toml`, and it is built for the board and supervised.
+* **Cross-compiles without a C toolchain.** Static musl binaries are linked with `rust-lld`.
+* **A/B updates with automatic rollback.** Updates go to the inactive slot and boot once as a
+  trial. The device commits the slot only after all services stay healthy, and rolls back
+  otherwise. On boards with firmware `tryboot`, a new kernel that fails to boot also falls back
+  to the old slot on the next reset.
+* **Kernel A/B too.** Each slot carries its own kernel, device trees and initramfs.
+* **Least privilege by default.** Services run as an unprivileged user and keep only the Linux
+  capabilities they list, for example `CAP_NET_BIND_SERVICE`.
+* **Persistent storage per service.** Each service gets `/perm/<name>` on an ext4 partition.
+* **No secrets in the image.** The device only stores the SHA-256 of its access token.
+* **Hardware watchdog and boot-time clock floor.** A hung system resets itself, and boards
+  without a real-time clock never start in 1970.
+* **Observability.** A status page, logs per service, a JSON API and Prometheus metrics.
+* **Fast local loop.** `crazy run` boots an image in QEMU, including A/B updates and rollback.
+* **Reproducible builds.** The initramfs and update archives have fixed timestamps, and the
+  version honours `SOURCE_DATE_EPOCH`.
 
-| Check | Tool | Config |
-|-------|------|--------|
-| Formatting | `rustfmt` | [`rustfmt.toml`](rustfmt.toml) |
-| Lints (`all`, `pedantic`, `cargo`, selected restriction lints) | Clippy | [`Cargo.toml`](Cargo.toml) `[workspace.lints]`, [`clippy.toml`](clippy.toml) |
-| Tests | `cargo-nextest`, doctests | — |
-| Docs build without warnings | `rustdoc` | — |
-| Advisories, licenses, banned crates, sources | `cargo-deny` | [`deny.toml`](deny.toml) |
-| Unused dependencies | `cargo-machete` | — |
-| Spelling | `typos` | — |
-| Toolchain pin | `rustup` | [`rust-toolchain.toml`](rust-toolchain.toml) |
+## Quick start
 
-CI runs every check on pull requests and on `main`, with warnings denied. A weekly scheduled run re-checks advisories. Actions are
-pinned by commit SHA, and Dependabot updates them, the toolchain pin and the Cargo dependencies
-weekly.
+Install the tool and the musl targets:
 
-## Run the checks locally
+```sh
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+cargo install --locked --git https://github.com/jmnser/crazy crazy-cli
+```
+
+Create an appliance, then build and boot it in QEMU:
+
+```sh
+crazy new demo && cd demo
+crazy run
+```
+
+In a second terminal, query it and push an update:
+
+```sh
+crazy status
+crazy update
+```
+
+For a Raspberry Pi, see [docs/raspberry-pi.md](docs/raspberry-pi.md).
+
+## Boards
+
+| Board | `board =` | Rollback of a broken kernel | Status |
+|-------|-----------|-----------------------------|--------|
+| Raspberry Pi 3 B/B+/A+, Zero 2 W | `pi3` | No, see [updates](docs/updates.md) | Untested on hardware |
+| Raspberry Pi 4, 400, CM4 | `pi4` | Yes (`tryboot`) | Untested on hardware |
+| Raspberry Pi 5 | `pi5` | Yes (`tryboot`) | Untested on hardware |
+| QEMU x86_64 | `qemu-x86-64` | Yes (emulated) | Tested in CI |
+| QEMU arm64 | `qemu-aarch64` | Yes (emulated) | Builds, boot untested |
+
+## Documentation
+
+* [Architecture](docs/architecture.md): boot sequence, disk layout, security model.
+* [Updates and rollback](docs/updates.md)
+* [`crazy.toml` reference](docs/configuration.md)
+* [Kernel and firmware](docs/kernel.md)
+* [Raspberry Pi](docs/raspberry-pi.md)
+* [HTTP API](docs/api.md)
+
+## Development
+
+The workspace has four crates:
+
+| Crate | Purpose |
+|-------|---------|
+| [`crazy-core`](crates/crazy-core) | Shared types: runtime config, boards, A/B state machine, API |
+| [`crazy-image`](crates/crazy-image) | MBR, FAT32, cpio and initramfs writers |
+| [`crazy-init`](crates/crazy-init) | PID 1 on the device |
+| [`crazy-cli`](crates/crazy-cli) | The `crazy` tool |
+
+CI runs formatting, Clippy (pedantic, warnings denied), tests, docs, `cargo-deny`,
+`cargo-machete`, `typos`, cross builds of init, and a QEMU boot and update test. Run the same
+checks locally:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo nextest run --workspace --all-features --locked
-cargo test --workspace --doc --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-cargo deny check
-cargo machete
-typos
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo nextest run --workspace --locked
+cargo deny check && cargo machete && typos
+scripts/e2e-qemu.sh
 ```
 
-## Conventions
+## License
 
-* Lint levels live only in `[workspace.lints]`. Each crate opts in with `[lints] workspace = true`.
-  Prefer `#[expect]` over `#[allow]` in code, and give each a `reason` (Clippy enforces the
-  `reason`).
-* Libraries return typed errors (`thiserror`). Binaries use `anyhow` at the top level.
-* `unsafe` is denied by default. A module that needs it starts with
-  `#![expect(unsafe_code, reason = "...")]`, and each block carries a `// SAFETY:` comment.
-* `Cargo.lock` is committed, and CI builds with `--locked`.
-* Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+MIT or Apache-2.0, at your option.

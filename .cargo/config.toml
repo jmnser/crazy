@@ -1,0 +1,7 @@
+# Cross-link the static musl targets with the linker that ships with Rust, so no C cross
+# toolchain is needed.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"

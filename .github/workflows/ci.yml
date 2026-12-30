@@ -74,6 +74,41 @@ jobs:
           tool: cargo-machete
       - run: cargo machete
 
+  cross:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [aarch64-unknown-linux-musl, x86_64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo clippy -p crazy-init --all-targets --locked --target ${{ matrix.target }}
+      - run: cargo build -p crazy-init --release --locked --target ${{ matrix.target }}
+
+  e2e-qemu:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install QEMU and enable KVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # Ubuntu keeps the kernel image readable by root only.
+          sudo chmod a+r /boot/vmlinuz-"$(uname -r)"
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: scripts/e2e-qemu.sh /boot/vmlinuz-"$(uname -r)" /lib/modules/"$(uname -r)"
+
   typos:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200" viewBox="0 0 640 200" role="img" aria-labelledby="title">
+  <title id="title">crazyOS</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6750A4"/>
+      <stop offset="1" stop-color="#B5476E"/>
+    </linearGradient>
+    <linearGradient id="os" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7F67BE"/>
+      <stop offset="1" stop-color="#D0517F"/>
+    </linearGradient>
+    <style>
+      .word { fill: #1D1B20; font: 800 92px system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: -3px; }
+      .tag { fill: #49454F; font: 500 21px system-ui, -apple-system, "Segoe UI", sans-serif; }
+      @media (prefers-color-scheme: dark) {
+        .word { fill: #E6E0E9; }
+        .tag { fill: #CAC4D0; }
+      }
+    </style>
+  </defs>
+  <!-- Tile: a supervision ring around a bolt, the update that never bricks. -->
+  <rect x="20" y="20" width="160" height="160" rx="40" fill="url(#tile)"/>
+  <path d="M138 66 A52 52 0 1 0 138 134" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="138" cy="66" r="11" fill="#FFFFFF"/>
+  <circle cx="138" cy="134" r="11" fill="#FFFFFF"/>
+  <path d="M112 52 L82 106 H104 L92 150 L130 90 H107 Z" fill="#FFD54F" stroke="#3B2A00" stroke-width="3" stroke-linejoin="round"/>
+  <text x="208" y="122" class="word">crazy<tspan fill="url(#os)">OS</tspan></text>
+  <text x="212" y="160" class="tag">Rust appliances with A/B updates</text>
+</svg>

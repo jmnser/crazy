@@ -4,12 +4,37 @@ resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
+repository = "https://github.com/jmnser/crazy"
 edition = "2024"
 rust-version = "1.101"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+crazy-core = { path = "crates/crazy-core" }
+crazy-image = { path = "crates/crazy-image" }
+anyhow = "1.0.100"
+base64 = "0.22.1"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "json"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dhcproto = "0.15.0"
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
+flate2 = "1.2.0"
+getrandom = "0.4.4"
+hex = "0.4.3"
+http-body-util = "0.1.3"
+libc = "0.2.180"
+nix = { version = "0.32.0", features = ["feature", "fs", "hostname", "mount", "process", "reboot", "signal", "time", "user"] }
+serde = { version = "1.0.228", features = ["derive"] }
+sha2 = "0.11.3"
+socket2 = { version = "0.6.7", features = ["all"] }
+tempfile = "3.24.0"
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "ansi", "env-filter"] }
+ureq = { version = "3.6.1", default-features = false, features = ["json"] }
 
 # Lint policy lives here, not in `#![allow]` attributes. Members opt in with `[lints] workspace = true`.
 [workspace.lints.rust]
