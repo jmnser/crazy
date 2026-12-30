@@ -6,9 +6,6 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, OwnedFd};
 
-/// `finit_module` flag: the kernel decompresses the module itself.
-const MODULE_INIT_COMPRESSED_FILE: libc::c_uint = 4;
-
 /// Converts an ioctl request number to the libc's parameter type, which differs between glibc
 /// (`c_ulong`) and musl (`c_int`).
 #[allow(
@@ -29,23 +26,11 @@ fn check(ret: libc::c_long) -> io::Result<()> {
     }
 }
 
-/// Loads a kernel module from an open file.
-pub(crate) fn finit_module(file: &std::fs::File, compressed: bool) -> io::Result<()> {
-    let flags = if compressed {
-        MODULE_INIT_COMPRESSED_FILE
-    } else {
-        0
-    };
+/// Loads an uncompressed kernel module from an open file.
+pub(crate) fn finit_module(file: &std::fs::File) -> io::Result<()> {
     let params = c"";
     // SAFETY: the fd is open for the whole call and `params` is a valid NUL-terminated string.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_finit_module,
-            file.as_raw_fd(),
-            params.as_ptr(),
-            flags,
-        )
-    })
+    check(unsafe { libc::syscall(libc::SYS_finit_module, file.as_raw_fd(), params.as_ptr(), 0) })
 }
 
 /// Reboots with an argument string, such as `0 tryboot` for the Pi firmware.

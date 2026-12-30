@@ -11,12 +11,24 @@
 
 After that, `crazy update` installs new versions over the network.
 
+## First boot checklist
+
+On the serial console (see below), a good first boot shows, in this order:
+
+1. The kernel log, ending with `Run /init as init process`.
+2. `INFO crazyOS init`, then `booted slot a` and `hardware watchdog armed`.
+3. `eth0: <address>/<prefix>` once DHCP answers, then `started hello`.
+
+Then `crazy status -a <address>` lists the services. If the kernel log never appears, the
+firmware did not start the kernel: check that `a/kernel.img` and `a/bcm2710-rpi-3-b.dtb` are on
+the card and that `config.txt` names `os_prefix=a/`.
+
 ## Serial console
 
 All boot output and service logs go to the UART on GPIO 14 and 15 at 115200 baud. Connect a
-3.3 V USB serial adapter and run `picocom -b 115200 /dev/ttyUSB0`. On a Pi 3, Bluetooth
-normally owns the main UART. Add `dtoverlay=disable-bt` to `kernel.config_txt` to move it back
-to the header pins.
+3.3 V USB serial adapter and run `picocom -b 115200 /dev/ttyUSB0`. On a Pi 3 this is the mini
+UART, which `enable_uart=1` (set by crazyOS) keeps at a stable baud rate. For the full PL011
+UART, add `dtoverlay=disable-bt` to `kernel.config_txt`, which turns off Bluetooth.
 
 ## Pi 3 and Zero 2 W
 

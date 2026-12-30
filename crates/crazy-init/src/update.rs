@@ -393,10 +393,10 @@ pub(crate) fn reboot_into_trial(state: &State) -> bool {
 
 /// Tells the QEMU runner what follows: `normal`, `tryboot` or `poweroff`.
 pub(crate) fn write_next_boot_marker(kind: &str) -> io::Result<()> {
-    write_atomic(
-        &boot_path(boot::NEXT_BOOT_MARKER),
-        format!("{kind}\n").as_bytes(),
-    )
+    // The boot id makes each marker unique, so the runner never has to delete one.
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let marker = format!("{kind} {}\n", boot_id.trim());
+    write_atomic(&boot_path(boot::NEXT_BOOT_MARKER), marker.as_bytes())
 }
 
 /// Commits a trial slot once all services are healthy, or rolls it back. Runs on trial boots.

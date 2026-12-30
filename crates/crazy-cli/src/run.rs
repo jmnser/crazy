@@ -1,5 +1,6 @@
 //! Boots an image in QEMU, emulating what the Pi firmware does with `config.txt`,
-//! `tryboot.txt` and `os_prefix`, so A/B updates and rollback work as on hardware.
+//! `tryboot.txt` and `os_prefix`, so A/B updates and rollback work as on hardware. The image is
+//! only read here: init, inside the guest, is the only writer of the boot partition.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -31,8 +32,11 @@ pub(crate) struct Vm<'a> {
 /// Boots the image until the guest powers off or QEMU quits. Guest reboots boot again.
 pub(crate) fn run(vm: &Vm<'_>) -> Result<()> {
     let work = tempfile::tempdir().context("create temporary directory")?;
+    // Init writes a new marker before each reboot, so only a changed one counts.
+    let mut seen = read_marker(vm.image)?;
+    let mut tryboot = false;
     loop {
-        let plan = boot_plan(vm.image, work.path())?;
+        let plan = boot_plan(vm.image, work.path(), tryboot)?;
         let kind = if plan.tryboot { " (tryboot)" } else { "" };
         out!(
             "booting slot {}{kind}, API on http://localhost:{}",
@@ -45,66 +49,42 @@ pub(crate) fn run(vm: &Vm<'_>) -> Result<()> {
         if !status.success() {
             bail!("QEMU exited with {status}");
         }
-        match next_boot(vm.image, plan.tryboot)? {
-            NextBoot::Requested => {}
+        let marker = read_marker(vm.image)?;
+        let fresh = marker != seen;
+        seen.clone_from(&marker);
+        tryboot = false;
+        match marker.filter(|_| fresh) {
+            Some(m) if m.starts_with(b"poweroff") => break,
+            Some(m) => tryboot = m.starts_with(b"tryboot"),
             // A panic or watchdog reset during a trial: hardware would reset and fall back.
-            NextBoot::Reset => out!("guest reset during a trial boot, falling back"),
-            NextBoot::Stop => {
-                out!("guest stopped");
-                return Ok(());
-            }
+            None if plan.tryboot => out!("guest reset during a trial boot, falling back"),
+            None => break,
         }
     }
+    out!("guest stopped");
+    Ok(())
 }
 
-fn open_image(image: &Path) -> Result<File> {
-    File::options()
-        .read(true)
-        .write(true)
-        .open(image)
-        .with_context(|| format!("open {}", image.display()))
-}
-
-enum NextBoot {
-    /// The guest rebooted through init.
-    Requested,
-    /// A trial boot died without a word, as on a kernel panic or a watchdog reset.
-    Reset,
-    /// The guest powered off or QEMU was quit.
-    Stop,
-}
-
-fn next_boot(image: &Path, was_tryboot: bool) -> Result<NextBoot> {
-    let mut file = open_image(image)?;
-    let fs = disk::open_boot(&mut file)?;
-    let marker = fs.read(boot::NEXT_BOOT_MARKER)?;
-    fs.close()?;
-    Ok(match marker {
-        Some(m) if m.starts_with(b"poweroff") => NextBoot::Stop,
-        Some(_) => NextBoot::Requested,
-        None if was_tryboot => NextBoot::Reset,
-        None => NextBoot::Stop,
-    })
+fn read_marker(image: &Path) -> Result<Option<Vec<u8>>> {
+    let mut file = File::open(image).with_context(|| format!("open {}", image.display()))?;
+    Ok(disk::open_boot(&mut file)?.read(boot::NEXT_BOOT_MARKER)?)
 }
 
 /// Reads the firmware config like the Pi firmware and extracts the chosen slot's files.
-fn boot_plan(image: &Path, work: &Path) -> Result<BootPlan> {
-    let mut file = open_image(image)?;
-    let fs = disk::open_boot(&mut file)?;
-    let marker = fs.read(boot::NEXT_BOOT_MARKER)?;
-    fs.remove(boot::NEXT_BOOT_MARKER)?;
-    let mut tryboot = marker.is_some_and(|m| m.starts_with(b"tryboot"));
-    let config = match fs.read(boot::TRYBOOT_TXT)? {
-        Some(c) if tryboot => c,
-        _ => {
-            tryboot = false;
+fn boot_plan(image: &Path, work: &Path, tryboot: bool) -> Result<BootPlan> {
+    let mut file = File::open(image).with_context(|| format!("open {}", image.display()))?;
+    let mut fs = disk::open_boot(&mut file)?;
+    let (config, tryboot) = match fs.read(boot::TRYBOOT_TXT)? {
+        Some(c) if tryboot => (c, true),
+        _ => (
             fs.read(boot::CONFIG_TXT)?
-                .context("image has no config.txt")?
-        }
+                .context("image has no config.txt")?,
+            false,
+        ),
     };
     let slot = boot::parse_config_txt(&String::from_utf8_lossy(&config))
         .context("config.txt has no os_prefix")?;
-    let extract = |name: &str| -> Result<PathBuf> {
+    let mut extract = |name: &str| -> Result<PathBuf> {
         let data = fs
             .read(&format!("{slot}/{name}"))?
             .with_context(|| format!("slot {slot} has no {name}"))?;
@@ -114,9 +94,9 @@ fn boot_plan(image: &Path, work: &Path) -> Result<BootPlan> {
     };
     let kernel = extract(boot::KERNEL_FILE)?;
     let initramfs = extract(boot::INITRAMFS_FILE)?;
-    let cmdline = fs::read_to_string(extract(boot::CMDLINE_FILE)?)?;
-    fs.close()?;
-    let mut cmdline = cmdline.trim().to_owned();
+    let mut cmdline = fs::read_to_string(extract(boot::CMDLINE_FILE)?)?
+        .trim()
+        .to_owned();
     if tryboot {
         cmdline.push(' ');
         cmdline.push_str(crazy_core::CMDLINE_TRYBOOT);

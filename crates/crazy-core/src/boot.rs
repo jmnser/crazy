@@ -26,9 +26,9 @@ pub const CONFIG_TXT: &str = "config.txt";
 pub const TRYBOOT_TXT: &str = "tryboot.txt";
 /// Boot state file, relative to the boot partition root.
 pub const STATE_FILE: &str = "crazy/state.toml";
-/// Marker file init writes on QEMU boards before rebooting: `normal` or `tryboot`. The runner
-/// consumes it to boot again, emulating the firmware's one-shot `tryboot` flag. Without it, the
-/// runner stops.
+/// Marker file init writes on QEMU boards before rebooting or powering off: `normal`,
+/// `tryboot` or `poweroff`, followed by the boot id. The QEMU runner reads it to emulate the
+/// firmware's one-shot `tryboot` flag.
 pub const NEXT_BOOT_MARKER: &str = "crazy/next-boot";
 
 /// One of the two A/B slots on the boot partition.

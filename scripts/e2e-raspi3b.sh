@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Boots a pi3 image with the real Raspberry Pi kernel in QEMU's raspi3b machine, pushes a good
+# and a broken update, and checks commit, rollback and both file systems.
+#
+# The loop below stands in for the Pi firmware, which QEMU does not run: it boots the slot that
+# config.txt names. QEMU has no smsc95xx, so the guest uses a USB CDC Ethernet device (usb0).
+# Needs qemu-system-aarch64, mtools, dosfstools and e2fsprogs.
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+port=${CRAZY_E2E_PORT:-18091}
+loop_pid=
+cleanup() {
+    touch "$work/stop"
+    pkill -f "hostfwd=tcp:127.0.0.1:$port-" 2>/dev/null || true
+    [[ -n $loop_pid ]] && wait "$loop_pid" 2>/dev/null || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+fw=$work/firmware
+git clone -q --depth 1 --branch stable --filter=blob:none --sparse https://github.com/raspberrypi/firmware "$fw"
+release=$(git -C "$fw" ls-tree --name-only HEAD modules/ | grep -- '-v8+$' | head -1 | xargs basename)
+git -C "$fw" sparse-checkout set --no-cone /boot/bootcode.bin /boot/start.elf /boot/fixup.dat \
+    /boot/kernel8.img /boot/bcm2710-rpi-3-b.dtb "/modules/$release/modules.dep" \
+    "/modules/$release/kernel/drivers/net/usb/cdc_ether.ko.xz"
+
+cargo build --release --locked -p crazy-cli --manifest-path "$repo/Cargo.toml"
+crazy=$repo/target/release/crazy
+"$crazy" new "$work/pi3" --board pi3 >/dev/null
+cd "$work/pi3"
+cat > crazy.toml <<EOF
+hostname = "pi3"
+board = "pi3"
+commit_after_secs = 5
+trial_deadline_secs = 60
+
+[image]
+size = "1G"
+
+[kernel]
+image = "$fw/boot/kernel8.img"
+firmware_dir = "$fw/boot"
+modules_dir = "$fw/modules/$release"
+modules = ["cdc_ether"]
+
+[network]
+dhcp = ["usb0"]
+
+[init]
+path = "$repo"
+
+[[service]]
+name = "hello"
+path = "services/hello"
+args = ["--port", "8081"]
+wait_for_network = true
+EOF
+"$crazy" build
+
+sd=$work/sd.img
+cp crazy.img "$sd"
+firmware_loop() {
+    local p="$sd@@1M" slot
+    for boot in $(seq 10); do
+        [[ -e $work/stop ]] && return
+        slot=$(mtype -i "$p" ::/config.txt | sed -n 's|^os_prefix=\(.\)/$|\1|p' | tail -1)
+        for f in kernel.img initramfs.img cmdline.txt bcm2710-rpi-3-b.dtb; do
+            mcopy -o -i "$p" "::/$slot/$f" "$work/boot-$f"
+        done
+        gzip -dc < "$work/boot-kernel.img" > "$work/Image"
+        echo "firmware: boot $boot from slot $slot"
+        # Without the firmware the UARTs have no clock, so the kernel logs through earlycon.
+        qemu-system-aarch64 -M raspi3b -m 1G -kernel "$work/Image" -dtb "$work/boot-bcm2710-rpi-3-b.dtb" \
+            -initrd "$work/boot-initramfs.img" \
+            -append "$(cat "$work/boot-cmdline.txt") earlycon=pl011,0x3f201000 keep_bootcon" \
+            -drive "file=$sd,if=sd,format=raw" -usb -device usb-net,netdev=net0 \
+            -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:80" -nographic -no-reboot \
+            < /dev/null > "$work/console-$boot.log" 2>&1 || true
+    done
+}
+firmware_loop &
+loop_pid=$!
+
+status() { "$crazy" status -a "localhost:$port" 2>/dev/null | tee "$work/status"; }
+for _ in $(seq 120); do status > /dev/null && grep -q 'hello .*running' "$work/status" && break; sleep 2; done
+grep -q 'hello .*running' "$work/status" || { cat "$work"/console-*.log; exit 1; }
+
+"$crazy" update -a "localhost:$port"
+status && grep -q '^slot b ' "$work/status"
+
+sed -i 's/"--port", "8081"/"--port", "443"/' crazy.toml
+if "$crazy" update -a "localhost:$port"; then echo "broken update was committed"; exit 1; fi
+status && grep -q 'slot a failed its last trial boot' "$work/status"
+
+curl -fsS -X POST -H "Authorization: Bearer $("$crazy" token)" "localhost:$port/api/poweroff"
+touch "$work/stop"
+wait "$loop_pid"
+loop_pid=
+dd if="$sd" of="$work/boot.part" bs=1M skip=1 count=256 status=none
+fsck.fat -n "$work/boot.part"
+dd if="$sd" of="$work/perm.part" bs=1M skip=257 status=none
+e2fsck -n -f "$work/perm.part"
+echo "e2e-raspi3b: OK"

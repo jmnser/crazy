@@ -60,8 +60,9 @@ impl Board {
     #[must_use]
     pub const fn base_cmdline(self) -> &'static str {
         match self {
-            // The Pi firmware rewrites `serial0` to the UART that is wired to the header pins.
-            Self::Pi3 | Self::Pi4 | Self::Pi5 => "console=serial0,115200 console=tty1",
+            // The firmware rewrites `serial0` to the UART on the header pins. The last console
+            // becomes /dev/console, which carries init's log, so serial comes last.
+            Self::Pi3 | Self::Pi4 | Self::Pi5 => "console=tty1 console=serial0,115200",
             Self::QemuX86_64 => "console=ttyS0",
             Self::QemuAarch64 => "console=ttyAMA0",
         }

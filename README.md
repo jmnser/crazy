@@ -76,7 +76,7 @@ For a Raspberry Pi, see [docs/raspberry-pi.md](docs/raspberry-pi.md).
 
 | Board | `board =` | Rollback of a broken kernel | Status |
 |-------|-----------|-----------------------------|--------|
-| Raspberry Pi 3 B/B+/A+, Zero 2 W | `pi3` | No, see [updates](docs/updates.md) | Untested on hardware |
+| Raspberry Pi 3 B/B+/A+, Zero 2 W | `pi3` | No, see [updates](docs/updates.md) | Real Pi kernel tested in QEMU `raspi3b`, untested on hardware |
 | Raspberry Pi 4, 400, CM4 | `pi4` | Yes (`tryboot`) | Untested on hardware |
 | Raspberry Pi 5 | `pi5` | Yes (`tryboot`) | Untested on hardware |
 | QEMU x86_64 | `qemu-x86-64` | Yes (emulated) | Tested in CI |
@@ -103,15 +103,13 @@ The workspace has four crates:
 | [`crazy-cli`](crates/crazy-cli) | The `crazy` tool |
 
 CI runs formatting, Clippy (pedantic, warnings denied), tests, docs, `cargo-deny`,
-`cargo-machete`, `typos`, cross builds of init, and a QEMU boot and update test. Run the same
-checks locally:
+`cargo-machete`, `typos`, cross builds of init, and boot, update and rollback tests in QEMU,
+on x86_64 and on an emulated Raspberry Pi 3B with the real Pi kernel. CI
+calls [`scripts/ci.sh`](scripts/ci.sh), so the same checks run locally:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo nextest run --workspace --locked
-cargo deny check && cargo machete && typos
-scripts/e2e-qemu.sh
+scripts/ci.sh            # all jobs
+scripts/ci.sh fmt clippy # selected jobs
 ```
 
 ## License

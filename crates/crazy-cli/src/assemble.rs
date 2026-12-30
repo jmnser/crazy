@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use crazy_core::boot::{self, BootState, Slot};
 use crazy_core::config::{Http, Network, RuntimeConfig, Service};
-use crazy_core::modules::ModuleDeps;
+use crazy_core::modules::{self, ModuleDeps};
 use crazy_image::disk::{self, Layout};
 use crazy_image::fat::Source;
 use crazy_image::initramfs::Initramfs;
@@ -151,11 +151,9 @@ fn add_modules(config: &Config, fs: &mut Initramfs) -> Result<Vec<String>> {
     let paths = deps.resolve(found.iter().map(|s| s.as_str()))?;
     let prefix = format!("lib/modules/{release}");
     for path in &paths {
-        fs.file(
-            &format!("{prefix}/{path}"),
-            0o644,
-            Source::Path(dir.join(path)),
-        )?;
+        let data = decompress(&dir.join(path))?;
+        let dest = format!("{prefix}/{}", modules::plain_path(path));
+        fs.file(&dest, 0o644, Source::Bytes(data))?;
     }
     fs.file(
         &format!("{prefix}/modules.dep"),
@@ -163,6 +161,27 @@ fn add_modules(config: &Config, fs: &mut Initramfs) -> Result<Vec<String>> {
         deps.render_subset(&paths).into(),
     )?;
     Ok(found.into_iter().cloned().collect())
+}
+
+/// Reads a kernel module, decompressing `.xz`, `.zst` and `.gz`.
+fn decompress(path: &Path) -> Result<Vec<u8>> {
+    let raw = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let mut out = Vec::new();
+    let ctx = || format!("decompress {}", path.display());
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("xz") => lzma_rs::xz_decompress(&mut &raw[..], &mut out).with_context(ctx)?,
+        Some("zst") => {
+            let mut decoder =
+                ruzstd::decoding::StreamingDecoder::new(&raw[..]).with_context(ctx)?;
+            std::io::Read::read_to_end(&mut decoder, &mut out).with_context(ctx)?;
+        }
+        Some("gz") => {
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&raw[..]), &mut out)
+                .with_context(ctx)?;
+        }
+        _ => return Ok(raw),
+    }
+    Ok(out)
 }
 
 /// Raspberry Pi firmware files, split into those shared by both slots and those that belong
@@ -230,25 +249,32 @@ pub(crate) fn write_image(
         boot_bytes: parse_size(&config.image.boot_size)?,
         total_bytes: parse_size(&config.image.size)?,
     };
-    let root_files = firmware(config)?.root;
-    disk::create(output, signature, layout, config.image.persistent, |fs| {
-        for (rel, path) in &root_files {
-            fs.write(rel, &Source::Path(path.clone()))?;
-        }
-        for (rel, source) in &slot.files {
-            let source = if rel == boot::CMDLINE_FILE {
-                cmdline(config, Slot::A, Some(signature)).into()
-            } else {
-                source.clone()
-            };
-            fs.write(&format!("{}/{rel}", Slot::A), &source)?;
-        }
-        fs.write(
-            boot::CONFIG_TXT,
-            &boot::render_config_txt(Slot::A, &config.kernel.config_txt).into(),
-        )?;
-        fs.write(boot::STATE_FILE, &BootState::new(Slot::A).render().into())?;
-        fs.create_dirs(Slot::B.as_str())
-    })?;
+    let mut files: Vec<(String, Source)> = firmware(config)?
+        .root
+        .into_iter()
+        .map(|(rel, path)| (rel, Source::Path(path)))
+        .collect();
+    for (rel, source) in &slot.files {
+        let source = if rel == boot::CMDLINE_FILE {
+            cmdline(config, Slot::A, Some(signature)).into()
+        } else {
+            source.clone()
+        };
+        files.push((format!("{}/{rel}", Slot::A), source));
+    }
+    let config_txt = boot::render_config_txt(Slot::A, &config.kernel.config_txt);
+    files.push((boot::CONFIG_TXT.to_owned(), config_txt.into()));
+    files.push((
+        boot::STATE_FILE.to_owned(),
+        BootState::new(Slot::A).render().into(),
+    ));
+    disk::create(
+        output,
+        signature,
+        layout,
+        config.image.persistent,
+        &files,
+        &[Slot::B.as_str()],
+    )?;
     Ok(())
 }

@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
 
-use crate::fat::{self, BootFs, Region};
+use crate::fat::{self, Reader, Region, Source};
 use crate::mbr::{self, Partition, SECTOR};
 use crate::{Error, IoContext, Result};
 
@@ -59,7 +59,7 @@ impl Layout {
     }
 }
 
-/// Creates the image file at `path` and fills the boot partition with `populate`.
+/// Creates the image file at `path` with `files` and the empty `dirs` on the boot partition.
 ///
 /// The persistent partition is formatted with the host's `mkfs.ext4` if `perm` is set.
 pub fn create(
@@ -67,7 +67,8 @@ pub fn create(
     signature: u32,
     layout: Layout,
     perm: bool,
-    populate: impl FnOnce(&BootFs<Region<&mut File>>) -> Result<()>,
+    files: &[(String, Source)],
+    dirs: &[&str],
 ) -> Result<()> {
     let [boot, data] = layout.partitions()?;
     let display = path.display();
@@ -83,11 +84,12 @@ pub fn create(
     file.write_all(&mbr::render(signature, &[boot, data]))
         .context(|| format!("write partition table to {display}"))?;
 
-    let mut region = Region::new(&mut file, boot.offset(), boot.len());
-    fat::format(&mut region)?;
-    let fs = BootFs::open(region)?;
-    populate(&fs)?;
-    fs.close()?;
+    fat::write(
+        Region::new(&mut file, boot.offset(), boot.len()),
+        boot.start,
+        files,
+        dirs,
+    )?;
     file.sync_all().context(|| format!("sync {display}"))?;
     drop(file);
 
@@ -118,8 +120,8 @@ fn mkfs_ext4(path: &Path, part: Partition) -> Result<()> {
     Ok(())
 }
 
-/// Opens the boot partition of an existing image.
-pub fn open_boot(file: &mut File) -> Result<BootFs<Region<&mut File>>> {
+/// Opens the boot partition of an existing image for reading.
+pub fn open_boot(file: &mut File) -> Result<Reader<&mut File>> {
     let mut sector = [0u8; 512];
     file.seek(SeekFrom::Start(0))
         .and_then(|_| file.read_exact(&mut sector))
@@ -131,7 +133,7 @@ pub fn open_boot(file: &mut File) -> Result<BootFs<Region<&mut File>>> {
         .into_iter()
         .find(|p| p.kind == mbr::TYPE_FAT32_LBA)
         .ok_or_else(|| Error::Invalid("no FAT32 boot partition in image".to_owned()))?;
-    BootFs::open(Region::new(file, boot.offset(), boot.len()))
+    Reader::open(Region::new(file, boot.offset(), boot.len()))
 }
 
 #[cfg(test)]
@@ -166,15 +168,18 @@ mod tests {
             boot_bytes: 64 << 20,
             total_bytes: 96 << 20,
         };
-        create(&path, 0x1234_5678, layout, false, |fs| {
-            fs.write("config.txt", &"x".into())
-        })
-        .unwrap();
+        let files = [("config.txt".to_owned(), Source::from("x"))];
+        create(&path, 0x1234_5678, layout, false, &files, &["b"]).unwrap();
 
-        let mut file = File::options().read(true).write(true).open(&path).unwrap();
-        let fs = open_boot(&mut file).unwrap();
-        assert_eq!(fs.read("config.txt").unwrap().unwrap(), b"x");
-        fs.close().unwrap();
+        let mut file = File::open(&path).unwrap();
+        assert_eq!(
+            open_boot(&mut file)
+                .unwrap()
+                .read("config.txt")
+                .unwrap()
+                .unwrap(),
+            b"x"
+        );
 
         let mut sector = [0u8; 512];
         file.seek(SeekFrom::Start(0)).unwrap();
@@ -193,7 +198,7 @@ mod tests {
             boot_bytes: 64 << 20,
             total_bytes: 96 << 20,
         };
-        create(&path, 1, layout, true, |_| Ok(())).unwrap();
+        create(&path, 1, layout, true, &[], &[]).unwrap();
         let mut file = File::open(&path).unwrap();
         // The ext4 superblock magic sits 1080 bytes into the partition.
         let mut magic = [0u8; 2];

@@ -66,13 +66,18 @@ impl ModuleDeps {
         order.push(path);
     }
 
-    /// Renders `modules.dep` restricted to `paths`.
+    /// Renders `modules.dep` restricted to `paths`, with [`plain_path`] names.
     #[must_use]
     pub fn render_subset(&self, paths: &[&str]) -> String {
         let mut out = String::new();
         for path in paths {
-            let deps = self.deps.get(*path).map_or_default(|d| d.join(" "));
-            out.push_str(path);
+            let deps = self.deps.get(*path).map_or_else(String::new, |d| {
+                d.iter()
+                    .map(|p| plain_path(p))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            out.push_str(plain_path(path));
             out.push(':');
             if !deps.is_empty() {
                 out.push(' ');
@@ -82,6 +87,14 @@ impl ModuleDeps {
         }
         out
     }
+}
+
+/// Returns `path` without a compression suffix: `fat.ko.xz` becomes `fat.ko`. The build tool
+/// decompresses modules, because kernels without `CONFIG_MODULE_DECOMPRESS` cannot load
+/// compressed ones.
+#[must_use]
+pub fn plain_path(path: &str) -> &str {
+    path.find(".ko.").map_or(path, |i| &path[..i + 3])
 }
 
 /// Returns the module name of a path like `kernel/fs/fat/vfat.ko.zst`.
@@ -142,7 +155,8 @@ kernel/fs/nls/nls_iso8859-1.ko.zst:
         let reparsed = ModuleDeps::parse(&subset);
         assert_eq!(
             reparsed.resolve(["vfat"]).unwrap(),
-            ["kernel/fs/fat/fat.ko.zst", "kernel/fs/fat/vfat.ko.zst"]
+            ["kernel/fs/fat/fat.ko", "kernel/fs/fat/vfat.ko"]
         );
+        assert_eq!(plain_path("a/b.ko"), "a/b.ko");
     }
 }

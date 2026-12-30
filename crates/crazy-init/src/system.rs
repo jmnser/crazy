@@ -88,11 +88,7 @@ pub(crate) fn load_modules(names: &[String]) {
             }
         };
         for path in paths {
-            let compressed = !Path::new(path)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("ko"));
-            let result = fs::File::open(dir.join(path))
-                .and_then(|f| crate::sys::finit_module(&f, compressed));
+            let result = fs::File::open(dir.join(path)).and_then(|f| crate::sys::finit_module(&f));
             match result {
                 Ok(()) => info!("loaded module {path}"),
                 Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
