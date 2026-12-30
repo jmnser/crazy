@@ -4,7 +4,7 @@
 #
 # The loop below stands in for the Pi firmware, which QEMU does not run: it boots the slot that
 # config.txt names. QEMU has no smsc95xx, so the guest uses a USB CDC Ethernet device (usb0).
-# Needs qemu-system-aarch64, mtools, dosfstools, e2fsprogs and jq.
+# Needs qemu-system-aarch64, mtools, dosfstools, e2fsprogs, util-linux (sfdisk) and jq.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -62,8 +62,10 @@ EOF
 
 sd=$work/sd.img
 cp crazy.img "$sd"
+part() { sfdisk -J "$sd" | jq -r ".partitiontable.partitions[$1] | \"\(.start) \(.size)\""; }
+read -r boot_start _ < <(part 0)
 firmware_loop() {
-    local p="$sd@@1M" slot
+    local p="$sd@@$((boot_start * 512))" slot
     for boot in $(seq 10); do
         [[ -e $work/stop ]] && return
         slot=$(mtype -i "$p" ::/config.txt | sed -n 's|^os_prefix=\(.\)/$|\1|p' | tail -1)
@@ -90,23 +92,24 @@ firmware_loop &
 loop_pid=$!
 
 status() { "$crazy" status -a "localhost:$port" > "$work/status"; cat "$work/status"; }
+expect() { grep -q "$1" "$work/status" || { cat "$work"/console-*.log; exit 1; }; }
 for _ in $(seq 120); do status > /dev/null 2>&1 && grep -q 'hello .*running' "$work/status" && break; sleep 2; done
-grep -q 'hello .*running' "$work/status" || { cat "$work"/console-*.log; exit 1; }
+expect 'hello .*running'
 
 "$crazy" update -a "localhost:$port"
-status
-grep -q '^slot b ' "$work/status"
+status || true
+expect '^slot b '
 
 sed -i 's/"--port", "8081"/"--port", "443"/' crazy.toml
 if "$crazy" update -a "localhost:$port"; then echo "broken update was committed"; exit 1; fi
-status
-grep -q 'slot a failed its last trial boot' "$work/status"
+status || true
+expect 'slot a failed its last trial boot'
 
-curl -fsS -X POST -H "Authorization: Bearer $("$crazy" token)" "localhost:$port/api/poweroff"
+# Stop first, so the loop cannot boot again once the guest is off.
 touch "$work/stop"
+curl -fsS -X POST -H "Authorization: Bearer $("$crazy" token)" "localhost:$port/api/poweroff"
 wait "$loop_pid"
 loop_pid=
-part() { sfdisk -J "$sd" | jq -r ".partitiontable.partitions[$1] | \"\(.start) \(.size)\""; }
 read -r start size < <(part 0)
 dd if="$sd" of="$work/boot.part" bs=512 skip="$start" count="$size" status=none
 fsck.fat -n "$work/boot.part"

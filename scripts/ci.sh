@@ -25,7 +25,7 @@ job() {
                 cargo build -p crazy-init --release --locked --target "$target"
             done
             ;;
-        e2e) scripts/e2e-qemu.sh ${E2E_KERNEL:+"$E2E_KERNEL" "$E2E_MODULES"} ;;
+        e2e) scripts/e2e-qemu.sh ${E2E_KERNEL:+"$E2E_KERNEL" "${E2E_MODULES:?set E2E_MODULES with E2E_KERNEL}"} ;;
         raspi3b) scripts/e2e-raspi3b.sh ;;
         *) echo "unknown job $1" >&2; exit 2 ;;
     esac

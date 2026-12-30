@@ -805,6 +805,39 @@ mod tests {
         assert!(out.status.success(), "fsck.fat found problems:\n{report}");
     }
 
+    /// The Pi 3 boot ROM reads only short names, so these must be plain 8.3 entries.
+    #[test]
+    fn boot_rom_files_have_plain_short_entries() {
+        let names = ["bootcode.bin", "start.elf", "fixup.dat", "config.txt"];
+        let disk = build(&names.map(|n| (n, "x")), &[]);
+        let mut r = Reader::open(Region::new(io::Cursor::new(&disk), 1 << 20, 36 << 20)).unwrap();
+        let root = r.chain_data(2, u64::MAX).unwrap();
+        let entries: Vec<&[u8; 32]> = root
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .take_while(|e| e[0] != 0)
+            .collect();
+        assert!(
+            entries.iter().all(|e| e[11] != ATTR_LFN),
+            "no long-name entries in the root"
+        );
+        let shorts: Vec<&[u8]> = entries
+            .iter()
+            .filter(|e| e[11] & ATTR_LABEL == 0)
+            .map(|e| &e[..11])
+            .collect();
+        assert_eq!(
+            shorts,
+            [
+                &b"BOOTCODEBIN"[..],
+                b"CONFIG  TXT",
+                b"FIXUP   DAT",
+                b"START   ELF"
+            ]
+        );
+    }
+
     #[test]
     fn rejects_names_that_differ_only_in_case() {
         let mut disk = io::Cursor::new(vec![0u8; 40 << 20]);
