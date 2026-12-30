@@ -109,7 +109,7 @@ jobs:
       # The example service builds outside this repo, with the runner's default toolchain.
       - run: |
           rustup target add x86_64-unknown-linux-musl
-          rustup target add --toolchain stable x86_64-unknown-linux-musl
+          (cd "$RUNNER_TEMP" && rustup target add x86_64-unknown-linux-musl)
       - run: scripts/e2e-qemu.sh /boot/vmlinuz-"$(uname -r)" /lib/modules/"$(uname -r)"
 
   typos:
