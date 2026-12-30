@@ -28,6 +28,9 @@ pub(crate) struct Config {
     pub http: Http,
     #[serde(default)]
     pub init: Source,
+    /// Whether the device arms its hardware watchdog.
+    #[serde(default = "default_true")]
+    pub watchdog: bool,
     /// Seconds after boot before the device starts checking a trial slot's health.
     #[serde(default = "default_commit_after")]
     pub commit_after_secs: u64,
@@ -43,6 +46,10 @@ pub(crate) struct Config {
 
 const fn default_commit_after() -> u64 {
     30
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 const fn default_trial_deadline() -> u64 {

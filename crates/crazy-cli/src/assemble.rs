@@ -101,6 +101,7 @@ fn initramfs(config: &Config, bins: &Binaries, info: &BuildInfo) -> Result<Initr
         build_epoch: info.epoch,
         commit_after_secs: config.commit_after_secs,
         trial_deadline_secs: config.trial_deadline_secs,
+        watchdog: config.watchdog,
         services,
     };
     fs.file(

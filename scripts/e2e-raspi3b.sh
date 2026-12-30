@@ -27,6 +27,11 @@ git -C "$fw" sparse-checkout set --no-cone /boot/bootcode.bin /boot/start.elf /b
     /boot/kernel8.img /boot/bcm2710-rpi-3-b.dtb "/modules/$release/modules.dep" \
     "/modules/$release/kernel/drivers/net/usb/cdc_ether.ko.xz"
 
+# QEMU before 11 resets raspi3b as soon as the watchdog is armed instead of counting down.
+watchdog=true
+qemu_major=$(qemu-system-aarch64 --version | sed -n 's/.*version \([0-9]*\).*/\1/p')
+[[ ${CRAZY_E2E_NO_WATCHDOG:-} == 1 || $qemu_major -lt 11 ]] && watchdog=false
+
 cargo build --release --locked -p crazy-cli --manifest-path "$repo/Cargo.toml"
 crazy=$repo/target/release/crazy
 "$crazy" new "$work/pi3" --board pi3 >/dev/null
@@ -36,6 +41,7 @@ hostname = "pi3"
 board = "pi3"
 commit_after_secs = 5
 trial_deadline_secs = 60
+watchdog = $watchdog
 
 [image]
 size = "1G"
@@ -62,6 +68,7 @@ EOF
 
 sd=$work/sd.img
 cp crazy.img "$sd"
+
 part() { sfdisk -J "$sd" | jq -r ".partitiontable.partitions[$1] | \"\(.start) \(.size)\""; }
 read -r boot_start _ < <(part 0)
 firmware_loop() {

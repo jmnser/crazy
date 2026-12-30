@@ -89,7 +89,9 @@ fn main() {
 async fn run(state: Arc<State>, perm_mounted: bool) {
     let reaper = Arc::new(Reaper::default());
     tokio::spawn(reaper.clone().run());
-    start_watchdog();
+    if state.config.watchdog {
+        start_watchdog();
+    }
 
     net::loopback_up();
     for iface in &state.config.network.dhcp {

@@ -33,6 +33,9 @@ pub struct RuntimeConfig {
     /// so boards without a real-time clock do not start in 1970.
     #[serde(default)]
     pub build_epoch: u64,
+    /// Whether init arms the hardware watchdog.
+    #[serde(default = "default_true")]
+    pub watchdog: bool,
     /// Seconds a trial slot must run healthy before init commits it.
     #[serde(default = "default_commit_after")]
     pub commit_after_secs: u64,
@@ -46,6 +49,10 @@ pub struct RuntimeConfig {
 
 const fn default_commit_after() -> u64 {
     30
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 const fn default_trial_deadline() -> u64 {
