@@ -109,7 +109,7 @@ jobs:
       - run: |
           rustup target add x86_64-unknown-linux-musl
           (cd "$RUNNER_TEMP" && rustup target add x86_64-unknown-linux-musl)
-      - run: E2E_ARGS="/boot/vmlinuz-$(uname -r) /lib/modules/$(uname -r)" scripts/ci.sh e2e
+      - run: E2E_KERNEL="/boot/vmlinuz-$(uname -r)" E2E_MODULES="/lib/modules/$(uname -r)" scripts/ci.sh e2e
 
   e2e-raspi3b:
     if: github.event_name != 'schedule'

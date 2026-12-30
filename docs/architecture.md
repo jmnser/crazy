@@ -32,7 +32,7 @@ Init uses the signature to find the boot disk without udev or `/dev/disk/by-*` l
 | 1 | FAT32, label `CRAZYBOOT` | Firmware, `config.txt`, `tryboot.txt`, `crazy/state.toml`, slots `a/` and `b/` |
 | 2 | ext4, label `crazyperm` | `/perm/<service>` directories |
 
-Each slot holds `kernel.img`, `initramfs.img`, `cmdline.txt`, its `config.txt` template and,
+Each slot holds `kernel.img`, `initrd.img`, `cmdline.txt`, its `config.txt` template and,
 on a Pi, the device trees and overlays that match its kernel. The firmware selects a slot with
 `os_prefix`.
 

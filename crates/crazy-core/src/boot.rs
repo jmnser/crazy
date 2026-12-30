@@ -16,8 +16,8 @@ pub const MAX_TRIAL_BOOTS: u32 = 2;
 
 /// File names inside each slot directory.
 pub const KERNEL_FILE: &str = "kernel.img";
-/// Initramfs file name inside each slot directory.
-pub const INITRAMFS_FILE: &str = "initramfs.img";
+/// Initramfs file name inside each slot directory. All slot files have 8.3 names.
+pub const INITRAMFS_FILE: &str = "initrd.img";
 /// Kernel command line file name inside each slot directory.
 pub const CMDLINE_FILE: &str = "cmdline.txt";
 /// Firmware config that selects the slot for normal boots.

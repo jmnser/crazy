@@ -107,7 +107,9 @@ impl Geometry {
             // Two FATs of 4 bytes per cluster, solved for the cluster count.
             let clusters = data * SECTOR / (spc * SECTOR + 8);
             let fat_sectors = ((clusters + 2) * 4).div_ceil(SECTOR);
-            let clusters = (data - 2 * fat_sectors) / spc;
+            let Some(clusters) = data.checked_sub(2 * fat_sectors).map(|d| d / spc) else {
+                continue;
+            };
             if clusters >= MIN_FAT32_CLUSTERS {
                 let n = |v: u64| {
                     u32::try_from(v).map_err(|_| Error::Invalid("partition too large".into()))
@@ -163,6 +165,7 @@ pub fn write<T: Write + Seek>(
             .split_last()
             .ok_or_else(|| Error::Invalid("empty path".into()))?;
         let parent = insert_dir(&mut root, parents)?;
+        reject_case_clash(parent, name)?;
         let len = source.open()?.1;
         if parent
             .insert((*name).to_owned(), Node::File(source, len))
@@ -228,6 +231,7 @@ fn insert_dir<'t, 'a>(
     parts: &[&str],
 ) -> Result<&'t mut BTreeMap<String, Node<'a>>> {
     for part in parts {
+        reject_case_clash(dir, part)?;
         let node = dir
             .entry((*part).to_owned())
             .or_insert_with(|| Node::Dir(BTreeMap::new()));
@@ -237,6 +241,19 @@ fn insert_dir<'t, 'a>(
         };
     }
     Ok(dir)
+}
+
+/// FAT names are case-insensitive, so `a` and `A` cannot share a directory.
+fn reject_case_clash(dir: &BTreeMap<String, Node<'_>>, name: &str) -> Result<()> {
+    match dir
+        .keys()
+        .find(|k| *k != name && k.eq_ignore_ascii_case(name))
+    {
+        Some(other) => Err(Error::Invalid(format!(
+            "{name} and {other} differ only in case"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Allocates `count` (at least one) contiguous clusters and returns the first.
@@ -303,7 +320,9 @@ fn lay_out_dir<T: Write + Seek>(
         };
         let short = &names[name];
         entries.extend(lfn_entries(name, short));
-        entries.extend(raw_entry(short, attr, first, size));
+        let mut entry = raw_entry(&short.name, attr, first, size);
+        entry[12] = short.case;
+        entries.extend(entry);
     }
     let bytes = dir_clusters(children, is_root, geo) * geo.cluster_bytes();
     entries.resize(usize::try_from(bytes).unwrap_or(0), 0);
@@ -347,20 +366,40 @@ fn raw_entry(name: &[u8; 11], attr: u8, cluster: u32, size: u32) -> [u8; 32] {
     e
 }
 
-/// Returns the 8.3 name for each name in a directory, unique within it.
-fn short_names<'n>(names: impl Iterator<Item = &'n String>) -> BTreeMap<String, [u8; 11]> {
-    let mut used = BTreeSet::new();
+/// The 8.3 entry of a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Short {
+    name: [u8; 11],
+    /// NT case flags: 0x08 lowercase base, 0x10 lowercase extension.
+    case: u8,
+    /// Whether the name needs long-name entries.
+    lfn: bool,
+}
+
+const SFN_CHARS: &[u8] = b"!#$%&'()-@^_`{}~";
+
+/// Returns the 8.3 entry for each name in a directory, unique within it.
+///
+/// Names that fit 8.3 get their exact uppercase short name, with case flags for an all-lowercase
+/// base or extension, as Windows and Linux write them. The Pi boot ROM reads only short names,
+/// so `bootcode.bin` must be `BOOTCODE.BIN`, never `BOOTCO~1.BIN`.
+fn short_names<'n>(names: impl Iterator<Item = &'n String> + Clone) -> BTreeMap<String, Short> {
     let mut out = BTreeMap::new();
-    for name in names {
-        let (base, ext) = name
-            .rsplit_once('.')
-            .filter(|(b, _)| !b.is_empty())
-            .unwrap_or((name, ""));
+    let mut used = BTreeSet::new();
+    for name in names.clone() {
+        if let Some(short) = exact_short(name) {
+            used.insert(short.name);
+            out.insert(name.clone(), short);
+        }
+    }
+    let pending: Vec<&String> = names.filter(|n| !out.contains_key(*n)).collect();
+    for name in pending {
+        let (base, ext) = split_ext(name);
         let clean = |s: &str| -> Vec<u8> {
             s.bytes()
                 .filter(|b| *b != b' ' && *b != b'.')
                 .map(|b| {
-                    if b.is_ascii_alphanumeric() || b"!#$%&'()-@^_`{}~".contains(&b) {
+                    if b.is_ascii_alphanumeric() || SFN_CHARS.contains(&b) {
                         b.to_ascii_uppercase()
                     } else {
                         b'_'
@@ -372,31 +411,60 @@ fn short_names<'n>(names: impl Iterator<Item = &'n String>) -> BTreeMap<String, 
         let mut short = [b' '; 11];
         let ext_len = ext.len().min(3);
         short[8..8 + ext_len].copy_from_slice(&ext[..ext_len]);
-        let exact = base.len() <= 8
-            && ext.len() <= 3
-            && display(&{
-                let mut s = short;
-                s[..base.len().min(8)].copy_from_slice(&base[..base.len().min(8)]);
-                s
-            }) == *name;
-        if exact {
-            short[..base.len()].copy_from_slice(&base);
-        } else {
-            for n in 1u32.. {
-                let tail = format!("~{n}");
-                let keep = base.len().min(8 - tail.len());
-                short[..8].fill(b' ');
-                short[..keep].copy_from_slice(&base[..keep]);
-                short[keep..keep + tail.len()].copy_from_slice(tail.as_bytes());
-                if !used.contains(&short) {
-                    break;
-                }
+        for n in 1u32.. {
+            let tail = format!("~{n}");
+            let keep = base.len().min(8 - tail.len());
+            short[..8].fill(b' ');
+            short[..keep].copy_from_slice(&base[..keep]);
+            short[keep..keep + tail.len()].copy_from_slice(tail.as_bytes());
+            if used.insert(short) {
+                break;
             }
         }
-        used.insert(short);
-        out.insert(name.clone(), short);
+        out.insert(
+            name.clone(),
+            Short {
+                name: short,
+                case: 0,
+                lfn: true,
+            },
+        );
     }
     out
+}
+
+fn split_ext(name: &str) -> (&str, &str) {
+    name.rsplit_once('.')
+        .filter(|(b, _)| !b.is_empty())
+        .unwrap_or((name, ""))
+}
+
+/// The short entry of a name that fits 8.3 apart from case.
+fn exact_short(name: &str) -> Option<Short> {
+    let (base, ext) = split_ext(name);
+    let valid = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || SFN_CHARS.contains(&b))
+    };
+    if base.is_empty() || base.len() > 8 || ext.len() > 3 || !valid(base) || !valid(ext) {
+        return None;
+    }
+    let mut short = [b' '; 11];
+    short[..base.len()].copy_from_slice(base.to_ascii_uppercase().as_bytes());
+    short[8..8 + ext.len()].copy_from_slice(ext.to_ascii_uppercase().as_bytes());
+    let lower = |s: &str| s.bytes().any(|b| b.is_ascii_lowercase());
+    let upper = |s: &str| s.bytes().any(|b| b.is_ascii_uppercase());
+    let mixed = (lower(base) && upper(base)) || (lower(ext) && upper(ext));
+    let case = if mixed {
+        0
+    } else {
+        (u8::from(lower(base)) * 0x08) | (u8::from(lower(ext)) * 0x10)
+    };
+    Some(Short {
+        name: short,
+        case,
+        lfn: mixed,
+    })
 }
 
 /// The `NAME.EXT` form of an 8.3 name.
@@ -410,20 +478,24 @@ fn display(short: &[u8; 11]) -> String {
     }
 }
 
-/// Number of long-name entries `name` needs, zero if its 8.3 form is exact.
-fn lfn_count(name: &str, short: &[u8; 11]) -> u64 {
-    if display(short) == name {
-        0
-    } else {
+/// Number of long-name entries a name needs.
+fn lfn_count(name: &str, short: &Short) -> u64 {
+    if short.lfn {
         name.encode_utf16().count().div_ceil(13) as u64
+    } else {
+        0
     }
 }
 
-fn lfn_entries(name: &str, short: &[u8; 11]) -> Vec<u8> {
-    let count = lfn_count(name, short);
-    let checksum = short
+fn lfn_checksum(short: &[u8; 11]) -> u8 {
+    short
         .iter()
-        .fold(0u8, |sum, b| sum.rotate_right(1).wrapping_add(*b));
+        .fold(0u8, |sum, b| sum.rotate_right(1).wrapping_add(*b))
+}
+
+fn lfn_entries(name: &str, short: &Short) -> Vec<u8> {
+    let count = lfn_count(name, short);
+    let checksum = lfn_checksum(&short.name);
     let mut units: Vec<u16> = name.encode_utf16().collect();
     if units.len() % 13 != 0 {
         units.push(0);
@@ -509,12 +581,18 @@ impl<T: Read + Seek> Reader<T> {
         if b[510..512] != [0x55, 0xAA] || u16_at(11) != 512 || u16_at(14) != 32 || u32_at(44) != 2 {
             return Err(Error::Invalid("not a crazyOS FAT32 boot partition".into()));
         }
-        let geo = Geometry {
-            sectors_per_cluster: u32::from(b[13]),
-            fat_sectors: u32_at(36),
-            clusters: 0,
-        };
-        Ok(Self { region, geo })
+        let sectors_per_cluster = u32::from(b[13]).max(1);
+        let fat_sectors = u32_at(36);
+        let data_sectors = u32_at(32).saturating_sub(RESERVED_SECTORS + 2 * fat_sectors);
+        let clusters = data_sectors / sectors_per_cluster;
+        Ok(Self {
+            region,
+            geo: Geometry {
+                sectors_per_cluster,
+                fat_sectors,
+                clusters,
+            },
+        })
     }
 
     /// Reads a file, or returns `None` if it does not exist. Names match case-insensitively.
@@ -531,10 +609,13 @@ impl<T: Read + Seek> Reader<T> {
             match (last, attr & ATTR_DIR != 0) {
                 (true, false) if first == 0 => return Ok(Some(Vec::new())),
                 (true, false) => {
-                    return self
-                        .chain_data(first, u64::from(size))
-                        .map(Some)
-                        .context(ctx);
+                    let data = self.chain_data(first, u64::from(size)).context(ctx)?;
+                    if data.len() as u64 != u64::from(size) {
+                        return Err(Error::Invalid(format!(
+                            "{path} is truncated on the boot partition"
+                        )));
+                    }
+                    return Ok(Some(data));
                 }
                 (false, true) => cluster = first,
                 _ => return Ok(None),
@@ -543,11 +624,16 @@ impl<T: Read + Seek> Reader<T> {
         Ok(None)
     }
 
-    /// Reads up to `limit` bytes from the cluster chain starting at `cluster`.
+    /// Reads up to `limit` bytes from the cluster chain starting at `cluster`. Stops after as
+    /// many steps as the volume has clusters, so a looping chain cannot hang the reader.
     fn chain_data(&mut self, mut cluster: u32, limit: u64) -> io::Result<Vec<u8>> {
         let size = self.geo.cluster_bytes();
+        let valid = 2..self.geo.clusters.saturating_add(2);
         let mut out = Vec::new();
-        while (2..0x0FFF_FFF8).contains(&cluster) && (out.len() as u64) < limit {
+        for _ in 0..self.geo.clusters {
+            if !valid.contains(&cluster) || out.len() as u64 >= limit {
+                break;
+            }
             let take = size.min(limit - out.len() as u64);
             let start = out.len();
             out.resize(start + usize::try_from(take).unwrap_or(0), 0);
@@ -565,29 +651,38 @@ impl<T: Read + Seek> Reader<T> {
 }
 
 /// Finds `name` in raw directory entries and returns its attributes, first cluster and size.
+/// A long name counts only if its sequence is complete and its checksum matches the short entry,
+/// so stray entries from an interrupted write are ignored. The short name always matches too.
 fn find(entries: &[u8], name: &str) -> Option<(u8, u32, u32)> {
-    let mut long: Vec<u16> = Vec::new();
+    // Units collected so far, the checksum they carry and the next sequence number expected.
+    let mut long: Option<(Vec<u16>, u8, u8)> = None;
     for e in entries.as_chunks::<32>().0 {
         match (e[0], e[11]) {
             (0, _) => return None,
-            (0xE5, _) => long.clear(),
-            (_, ATTR_LFN) => {
+            (0xE5, _) => long = None,
+            (seq, ATTR_LFN) => {
                 let units = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]
                     .map(|i| u16::from_le_bytes([e[i], e[i + 1]]));
-                let mut chunk: Vec<u16> = units.into_iter().take_while(|u| *u != 0).collect();
-                chunk.extend(long);
-                long = chunk;
+                let chunk = units.into_iter().take_while(|u| *u != 0);
+                long = match long.take() {
+                    _ if seq & 0x40 != 0 => {
+                        Some((chunk.collect(), e[13], (seq & 0x1F).wrapping_sub(1)))
+                    }
+                    Some((rest, sum, next)) if seq == next && sum == e[13] && next > 0 => {
+                        Some((chunk.chain(rest).collect(), sum, next - 1))
+                    }
+                    _ => None,
+                };
             }
-            (_, attr) if attr & ATTR_LABEL != 0 => long.clear(),
+            (_, attr) if attr & ATTR_LABEL != 0 => long = None,
             (_, attr) => {
                 let short: [u8; 11] = e[..11].try_into().ok()?;
-                let full = if long.is_empty() {
-                    display(&short)
-                } else {
-                    String::from_utf16_lossy(&long)
-                };
-                long.clear();
-                if full.eq_ignore_ascii_case(name) {
+                let long_name = long
+                    .take()
+                    .filter(|(_, sum, next)| *next == 0 && *sum == lfn_checksum(&short))
+                    .map(|(units, ..)| String::from_utf16_lossy(&units));
+                let matches = |n: &str| n.eq_ignore_ascii_case(name);
+                if long_name.as_deref().is_some_and(matches) || matches(&display(&short)) {
                     let hi = u32::from(u16::from_le_bytes([e[20], e[21]]));
                     let lo = u32::from(u16::from_le_bytes([e[26], e[27]]));
                     let size = u32::from_le_bytes([e[28], e[29], e[30], e[31]]);
@@ -659,15 +754,26 @@ mod tests {
             "initramfs.old",
             "a",
             "README.MD",
+            "bootcode.bin",
+            "ReadMe.txt",
         ]
         .map(String::from)
         .to_vec();
         let shorts = short_names(names.iter());
-        assert_eq!(&shorts["initramfs.img"], b"INITRA~1IMG");
-        assert_eq!(&shorts["initramfs2.img"], b"INITRA~2IMG");
-        assert_eq!(&shorts["initramfs.old"], b"INITRA~1OLD");
-        assert_eq!(&shorts["README.MD"], b"README  MD ");
-        assert_eq!(&shorts["a"], b"A~1        ");
+        let short = |n: &str| (&shorts[n].name, shorts[n].case, shorts[n].lfn);
+        assert_eq!(short("initramfs.img"), (b"INITRA~1IMG", 0, true));
+        assert_eq!(short("initramfs2.img"), (b"INITRA~2IMG", 0, true));
+        assert_eq!(short("initramfs.old"), (b"INITRA~1OLD", 0, true));
+        assert_eq!(short("README.MD"), (b"README  MD ", 0, false));
+        assert_eq!(short("a"), (b"A          ", 0x08, false));
+        // The boot ROM reads only 8.3 names: these must not get a tail or a long name.
+        assert_eq!(short("bootcode.bin"), (b"BOOTCODEBIN", 0x18, false));
+        assert_eq!(short("ReadMe.txt"), (b"README  TXT", 0, true));
+        // An exact name is reserved before tails are handed out.
+        let tricky: Vec<String> = ["ABCDEFGHIJ", "ABCDEF~1"].map(String::from).to_vec();
+        let shorts = short_names(tricky.iter());
+        assert_eq!(&shorts["ABCDEF~1"].name, b"ABCDEF~1   ");
+        assert_eq!(&shorts["ABCDEFGHIJ"].name, b"ABCDEF~2   ");
     }
 
     #[test]
@@ -697,6 +803,32 @@ mod tests {
         };
         let report = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "fsck.fat found problems:\n{report}");
+    }
+
+    #[test]
+    fn rejects_names_that_differ_only_in_case() {
+        let mut disk = io::Cursor::new(vec![0u8; 40 << 20]);
+        let files = [
+            ("a/x".to_owned(), Source::from("1")),
+            ("A/y".to_owned(), Source::from("2")),
+        ];
+        assert!(write(Region::new(&mut disk, 0, 36 << 20), 0, &files, &[]).is_err());
+    }
+
+    #[test]
+    fn ignores_stray_long_names() {
+        let short = *b"CONFIG  TXT";
+        let mut entries = lfn_entries(
+            "longer-name.txt",
+            &Short {
+                name: *b"LONGER~1TXT",
+                case: 0,
+                lfn: true,
+            },
+        );
+        entries.extend(raw_entry(&short, 0, 5, 1));
+        assert_eq!(find(&entries, "config.txt"), Some((0, 5, 1)));
+        assert_eq!(find(&entries, "longer-name.txt"), None);
     }
 
     #[test]
