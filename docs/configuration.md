@@ -1,0 +1,52 @@
+# `crazy.toml` reference
+
+Paths are relative to the directory of `crazy.toml`. `crazy new` writes a working example.
+
+```toml
+hostname = "kitchen"          # Host name, also sent with DHCP.
+board = "pi3"                 # pi3, pi4, pi5, qemu-x86-64 or qemu-aarch64.
+address = "kitchen.lan"       # Optional. Where `crazy update` finds the device.
+commit_after_secs = 30        # Wait before the first health check of a trial slot.
+trial_deadline_secs = 300     # A trial slot not committed by then is rolled back.
+watchdog = true               # Arm the hardware watchdog.
+
+[image]
+size = "2G"                   # Whole image. The persistent partition fills the rest.
+boot_size = "256M"            # Boot partition, holds both slots.
+persistent = true             # Create the ext4 partition (needs mkfs.ext4 on the host).
+
+[kernel]
+image = "firmware/boot/kernel8.img"
+firmware_dir = "firmware/boot"            # Pi only. See kernel.md.
+modules_dir = "kernel/lib/modules/6.12.0" # Optional. Must end in the kernel release.
+modules = ["brcmfmac"]                    # Loaded at boot, dependencies included.
+cmdline = "quiet"                         # Extra kernel arguments.
+config_txt = "dtoverlay=disable-bt"       # Extra lines for the Pi's config.txt.
+
+[network]
+dhcp = ["eth0"]               # Interfaces configured with DHCP.
+ntp = ["pool.ntp.org"]        # Empty list disables NTP.
+
+[http]
+listen = "0.0.0.0:80"
+
+[init]                        # Optional. Defaults to the latest crazy-init from GitHub.
+git = "https://github.com/jmnser/crazy"
+rev = "v0.1.0"
+
+[[service]]
+name = "sensor"
+path = "services/sensor"      # A Cargo package. Or: git = "...", rev = "...". Or: binary = "...".
+bin = "sensor"                # Optional. Defaults to the service name.
+package = "sensor"            # Optional. For workspaces.
+args = ["--interval", "10"]
+env = { RUST_LOG = "info" }
+restart = "always"            # always, on-failure or never.
+uid = 1000                    # Default 1000. 0 runs as root.
+gid = 1000
+capabilities = ["CAP_NET_BIND_SERVICE"]
+wait_for_network = true       # Start once DHCP has an address.
+wait_for_clock = true         # Start once NTP has set the clock.
+```
+
+The access token lives in `.crazy/token`. `CRAZY_TOKEN` overrides it.

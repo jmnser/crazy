@@ -1,0 +1,19 @@
+[package]
+name = "crazy-image"
+description = "Writes crazyOS disk images: MBR, FAT32 boot partition with A/B slots, gzip cpio initramfs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
