@@ -26,10 +26,11 @@ sequenceDiagram
 Init checks a trial slot every 5 s, starting `commit_after_secs` (default 30) after boot. It
 commits the slot after three checks in a row where no service restarted, every service with
 `restart = "always"` runs, and every other service runs or exited with status 0. A slot that is
-not committed within `trial_deadline_secs` (default 300) is rolled back. A service stopped over
-the API during a trial therefore blocks the commit.
+not committed within `trial_deadline_secs` (default 300) after boot is rolled back. A
+`restart = "always"` service stopped over the API during a trial therefore blocks the commit.
 
-Init also abandons a trial slot when it cannot read its config or start, and a trial kernel
+When a service exits, init kills what is left of its process group, so leftover children
+cannot hold its port. Init also abandons a trial slot when it cannot read its config or start, and a trial kernel
 that cannot mount the boot partition reboots so the firmware falls back.
 
 `crazy update` waits until the device reports the new version as committed, or fails when the

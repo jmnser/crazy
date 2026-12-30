@@ -402,8 +402,9 @@ async fn capture(service: Arc<Service>, fd: OwnedFd) {
     let mut line = Vec::with_capacity(256);
     loop {
         let chunk = match reader.fill_buf().await {
-            Ok([]) | Err(_) => return,
-            Ok(chunk) => chunk,
+            Ok(chunk) if !chunk.is_empty() => chunk,
+            // A last line without a newline is often the one that explains a crash.
+            _ => return emit(&service, &line),
         };
         // Lines are cut at MAX_LINE, so output without newlines cannot grow PID 1's memory.
         let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
@@ -414,13 +415,20 @@ async fn capture(service: Arc<Service>, fd: OwnedFd) {
         line.extend_from_slice(&chunk[..take.min(room)]);
         reader.consume(take);
         if done || line.len() >= MAX_LINE {
-            let text = String::from_utf8_lossy(&line);
-            let text = text.trim_end_matches(['\n', '\r']);
-            logbuf::console(format!("{}: {text}", service.config.name));
-            logbuf::push(&service.log, text.to_owned());
+            emit(&service, &line);
             line.clear();
         }
     }
+}
+
+fn emit(service: &Service, line: &[u8]) {
+    if line.is_empty() {
+        return;
+    }
+    let text = String::from_utf8_lossy(line);
+    let text = text.trim_end_matches(['\n', '\r']);
+    logbuf::console(format!("{}: {text}", service.config.name));
+    logbuf::push(&service.log, text.to_owned());
 }
 
 /// Stops all services in reverse order and waits for them to exit.

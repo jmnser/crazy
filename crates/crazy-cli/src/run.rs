@@ -45,7 +45,7 @@ pub(crate) fn run(vm: &Vm<'_>) -> Result<()> {
         if !status.success() {
             bail!("QEMU exited with {status}");
         }
-        match next_boot(vm.image)? {
+        match next_boot(vm.image, plan.tryboot)? {
             NextBoot::Requested => {}
             // A panic or watchdog reset during a trial: hardware would reset and fall back.
             NextBoot::Reset => out!("guest reset during a trial boot, falling back"),
@@ -68,25 +68,22 @@ fn open_image(image: &Path) -> Result<File> {
 enum NextBoot {
     /// The guest rebooted through init.
     Requested,
-    /// The guest died during a trial boot, as a kernel panic or a watchdog reset would.
+    /// A trial boot died without a word, as on a kernel panic or a watchdog reset.
     Reset,
     /// The guest powered off or QEMU was quit.
     Stop,
 }
 
-fn next_boot(image: &Path) -> Result<NextBoot> {
+fn next_boot(image: &Path, was_tryboot: bool) -> Result<NextBoot> {
     let mut file = open_image(image)?;
     let fs = disk::open_boot(&mut file)?;
-    let requested = fs.read(boot::NEXT_BOOT_MARKER)?.is_some();
-    let in_trial = fs
-        .read(boot::STATE_FILE)?
-        .and_then(|s| boot::BootState::parse(&String::from_utf8_lossy(&s)).ok())
-        .is_some_and(|s| s.trial.is_some());
+    let marker = fs.read(boot::NEXT_BOOT_MARKER)?;
     fs.close()?;
-    Ok(match (requested, in_trial) {
-        (true, _) => NextBoot::Requested,
-        (false, true) => NextBoot::Reset,
-        (false, false) => NextBoot::Stop,
+    Ok(match marker {
+        Some(m) if m.starts_with(b"poweroff") => NextBoot::Stop,
+        Some(_) => NextBoot::Requested,
+        None if was_tryboot => NextBoot::Reset,
+        None => NextBoot::Stop,
     })
 }
 

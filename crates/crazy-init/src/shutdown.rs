@@ -11,6 +11,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use tracing::{error, info, warn};
 
+use crate::logbuf;
 use crate::state::State;
 
 /// What to do after stopping services.
@@ -37,16 +38,17 @@ pub(crate) async fn shutdown(state: &Arc<State>, kind: Kind) {
     crate::supervisor::stop_all(&state.services).await;
     kill_remaining().await;
     match kind {
-        Kind::Reboot => {
-            let trial = crate::update::reboot_into_trial(state);
-            reboot_now(state.config.board, trial);
-        }
+        Kind::Reboot => reboot_now(state.config.board, crate::update::reboot_into_trial(state)),
         Kind::PowerOff => {
+            write_marker(state.config.board, "poweroff");
+            logbuf::flush_console();
             unmount_disk();
             let Err(e) = reboot(RebootMode::RB_POWER_OFF);
             error!("power off: {e}");
         }
     }
+    // Only reached if the kernel refused: keep the device usable for another attempt.
+    state.shutting_down.store(false, Ordering::SeqCst);
 }
 
 fn update_idle(state: &State) -> bool {
@@ -60,20 +62,28 @@ fn update_idle(state: &State) -> bool {
 /// one-shot boot from `tryboot.txt`: the Pi firmware gets the `tryboot` reboot argument, the
 /// QEMU runner a marker file.
 pub(crate) fn reboot_now(board: Board, tryboot: bool) {
+    write_marker(board, if tryboot { "tryboot" } else { "normal" });
+    logbuf::flush_console();
+    if tryboot && board.is_raspberry_pi() {
+        // Tried while /boot is still mounted, so a refusal can still cancel the trial.
+        nix::unistd::sync();
+        if let Err(e) = crate::sys::reboot_with_arg("0 tryboot") {
+            error!("reboot with tryboot, rebooting normally: {e}");
+            crate::update::cancel_trial();
+        }
+    }
+    unmount_disk();
+    let Err(e) = reboot(RebootMode::RB_AUTOBOOT);
+    error!("reboot: {e}");
+}
+
+/// Tells the QEMU runner what follows. Pi firmware has no use for it.
+fn write_marker(board: Board, kind: &str) {
     if !board.is_raspberry_pi()
-        && let Err(e) = crate::update::write_next_boot_marker(tryboot)
+        && let Err(e) = crate::update::write_next_boot_marker(kind)
     {
         warn!("write runner marker: {e}");
     }
-    unmount_disk();
-    if tryboot
-        && board.is_raspberry_pi()
-        && let Err(e) = crate::sys::reboot_with_arg("0 tryboot")
-    {
-        error!("reboot with tryboot, rebooting normally: {e}");
-    }
-    let Err(e) = reboot(RebootMode::RB_AUTOBOOT);
-    error!("reboot: {e}");
 }
 
 /// Signals every process except init, so nothing keeps files open on the disk.

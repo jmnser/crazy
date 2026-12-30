@@ -114,19 +114,12 @@ pub(crate) fn on_boot(
             "slot {failed} failed {} trial boots, rolling back",
             boot::MAX_TRIAL_BOOTS
         );
-        // config.txt first: a state without a trial but config.txt still on the failed slot
-        // would look like a manual switch and commit the failed slot.
-        match write_config_txt(boot::CONFIG_TXT, state.committed) {
-            Ok(()) => {
-                if let Some(next) = &next
-                    && let Err(e) = write_state(next)
-                {
-                    error!("write boot state: {e}");
-                }
-                crate::shutdown::reboot_now(board, false);
-            }
-            Err(e) => error!("roll back config.txt: {e}"),
+        match revert(state.committed, failed) {
+            Ok(()) => crate::shutdown::reboot_now(board, false),
+            Err(e) => error!("roll back: {e}"),
         }
+        // Still a trial, which keeps uploads from overwriting the committed slot.
+        info.trial = true;
         return info;
     }
     if let Some(next) = &next {
@@ -149,6 +142,17 @@ pub(crate) fn on_boot(
     info
 }
 
+/// Points config.txt back at `committed`, then records `failed`. In this order, because a
+/// state without a trial while config.txt still names the failed slot looks like a manual
+/// switch and would commit it.
+fn revert(committed: Slot, failed: Slot) -> io::Result<()> {
+    write_config_txt(boot::CONFIG_TXT, committed)?;
+    write_state(&BootState {
+        last_failed: Some(failed),
+        ..BootState::new(committed)
+    })
+}
+
 /// Rolls back the running slot if it is an uncommitted trial. For fatal startup errors, before
 /// services or the API exist.
 pub(crate) fn abandon_trial(cmdline: &str) {
@@ -157,23 +161,26 @@ pub(crate) fn abandon_trial(cmdline: &str) {
     let Some(state) = read_state() else {
         return;
     };
-    let (Some(current), Some(trial)) = (current, state.trial) else {
-        return;
-    };
-    if current != trial {
-        return;
+    if let Some(current) = current.filter(|c| state.trial == Some(*c)) {
+        match revert(state.committed, current) {
+            Ok(()) => warn!("abandoned trial slot {current}"),
+            Err(e) => error!("abandon trial slot {current}: {e}"),
+        }
     }
-    if let Err(e) = write_config_txt(boot::CONFIG_TXT, state.committed) {
-        error!("abandon trial slot {current}: {e}");
-        return;
-    }
-    let next = BootState {
-        last_failed: Some(current),
-        ..BootState::new(state.committed)
-    };
-    match write_state(&next) {
-        Ok(()) => warn!("abandoned trial slot {current}"),
-        Err(e) => error!("abandon trial slot {current}: {e}"),
+}
+
+/// Clears a pending trial whose tryboot reboot failed, so the normal boot that follows does not
+/// record the untried slot as failed.
+pub(crate) fn cancel_trial() {
+    if let Some(state) = read_state().filter(|s| s.trial.is_some()) {
+        let next = BootState {
+            trial: None,
+            trial_boots: 0,
+            ..state
+        };
+        if let Err(e) = write_state(&next) {
+            error!("cancel trial: {e}");
+        }
     }
 }
 
@@ -384,16 +391,19 @@ pub(crate) fn reboot_into_trial(state: &State) -> bool {
     state.config.board.has_tryboot() && state.boot().activated.is_some()
 }
 
-/// Tells the QEMU runner to boot again, as a one-shot trial boot if `tryboot` is set.
-pub(crate) fn write_next_boot_marker(tryboot: bool) -> io::Result<()> {
-    let kind: &[u8] = if tryboot { b"tryboot\n" } else { b"normal\n" };
-    write_atomic(&boot_path(boot::NEXT_BOOT_MARKER), kind)
+/// Tells the QEMU runner what follows: `normal`, `tryboot` or `poweroff`.
+pub(crate) fn write_next_boot_marker(kind: &str) -> io::Result<()> {
+    write_atomic(
+        &boot_path(boot::NEXT_BOOT_MARKER),
+        format!("{kind}\n").as_bytes(),
+    )
 }
 
 /// Commits a trial slot once all services are healthy, or rolls it back. Runs on trial boots.
 pub(crate) async fn watch_trial(state: Arc<State>) {
     sleep(Duration::from_secs(state.config.commit_after_secs)).await;
-    let deadline = Instant::now() + Duration::from_secs(state.config.trial_deadline_secs);
+    let deadline =
+        Instant::from_std(state.started) + Duration::from_secs(state.config.trial_deadline_secs);
     let mut restarts = total_restarts(&state);
     let mut passes = 0;
     loop {
@@ -463,20 +473,10 @@ async fn roll_back(state: &Arc<State>) {
     let Some(current) = state.boot().slot else {
         return;
     };
-    let committed = current.other();
-    // With tryboot, a normal reboot returns to config.txt, which still names the old slot.
-    if !state.config.board.has_tryboot() {
-        if let Err(e) = write_config_txt(boot::CONFIG_TXT, committed) {
-            error!("roll back: {e}");
-            return;
-        }
-        let next = BootState {
-            last_failed: Some(current),
-            ..BootState::new(committed)
-        };
-        if let Err(e) = write_state(&next) {
-            error!("roll back: {e}");
-        }
+    // Also with tryboot: a partial commit may already have pointed config.txt at this slot.
+    if let Err(e) = revert(current.other(), current) {
+        error!("roll back: {e}");
+        return;
     }
     crate::shutdown::shutdown(state, crate::shutdown::Kind::Reboot).await;
 }

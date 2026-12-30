@@ -28,7 +28,7 @@ pub(crate) struct Config {
     pub http: Http,
     #[serde(default)]
     pub init: Source,
-    /// Seconds a trial slot must run healthy before the device commits it.
+    /// Seconds after boot before the device starts checking a trial slot's health.
     #[serde(default = "default_commit_after")]
     pub commit_after_secs: u64,
     /// Seconds after boot by which a trial slot must be committed, or it is rolled back.
@@ -229,8 +229,9 @@ impl Config {
                 self.board
             );
         }
-        if self.trial_deadline_secs <= self.commit_after_secs {
-            bail!("trial_deadline_secs must be larger than commit_after_secs");
+        // The device needs three health checks, 5 s apart, after commit_after_secs.
+        if self.trial_deadline_secs < self.commit_after_secs + 15 {
+            bail!("trial_deadline_secs must be at least commit_after_secs + 15");
         }
         if !self.kernel.modules.is_empty() && self.kernel.modules_dir.is_none() {
             bail!("kernel.modules needs kernel.modules_dir");

@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Keeps the newest lines up to a byte budget.
@@ -65,27 +65,59 @@ pub(crate) fn text(log: &SharedLog) -> String {
     log.lock().unwrap_or_else(PoisonError::into_inner).text()
 }
 
+enum ConsoleMsg {
+    Line(String),
+    Flush(SyncSender<()>),
+}
+
+fn console_queue() -> Option<&'static SyncSender<ConsoleMsg>> {
+    static QUEUE: OnceLock<Option<SyncSender<ConsoleMsg>>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let (tx, rx) = sync_channel::<ConsoleMsg>(1024);
+            std::thread::Builder::new()
+                .name("console".to_owned())
+                .spawn(move || {
+                    let mut err = io::stderr();
+                    for msg in rx {
+                        match msg {
+                            ConsoleMsg::Line(line) => drop(writeln!(err, "{line}")),
+                            ConsoleMsg::Flush(done) => drop(done.send(())),
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
 /// Writes a line to the console from a dedicated thread. A slow serial console or a stopped
 /// terminal must not block the runtime that pets the watchdog, so lines are dropped when the
 /// queue is full.
 pub(crate) fn console(line: String) {
-    static QUEUE: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
-        let (tx, rx) = sync_channel::<String>(1024);
-        std::thread::Builder::new()
-            .name("console".to_owned())
-            .spawn(move || {
-                let mut err = io::stderr();
-                for line in rx {
-                    let _ = writeln!(err, "{line}");
-                }
-            })
-            .ok()
-            .map(|_| tx)
-    });
-    if let Some(tx) = queue {
-        let _ = tx.try_send(line);
+    if let Some(tx) = console_queue() {
+        let _ = tx.try_send(ConsoleMsg::Line(line));
     }
+}
+
+/// Waits up to a second for queued console lines, so the last words before a reboot are shown.
+pub(crate) fn flush_console() {
+    let Some(tx) = console_queue() else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let (done, wait) = sync_channel(1);
+    let mut msg = ConsoleMsg::Flush(done);
+    // A stuck console must not stop the reboot, so neither step blocks past the deadline.
+    while let Err(TrySendError::Full(back)) = tx.try_send(msg) {
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        msg = back;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = wait.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
 }
 
 /// `tracing` writer that copies init's own log to the console and to a [`SharedLog`].

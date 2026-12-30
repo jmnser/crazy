@@ -123,27 +123,21 @@ fn start_watchdog() {
             return;
         }
     };
-    let timeout = match sys::watchdog_set_timeout(&file, 15) {
-        Ok(secs) => secs,
+    // An open watchdog keeps running even if setup fails, so it must always be petted.
+    let interval = match sys::watchdog_set_timeout(&file, 15) {
+        Ok(secs) => {
+            info!("hardware watchdog armed, {secs} s timeout");
+            Duration::from_millis(u64::try_from(secs).unwrap_or(1).max(1) * 500)
+        }
         Err(e) => {
-            warn!("set watchdog timeout: {e}");
-            return;
+            warn!("set watchdog timeout, petting every second: {e}");
+            Duration::from_secs(1)
         }
     };
-    // Petting at half the timeout leaves room for a slow tick. Shorter timeouts reset too easily.
-    let Some(interval) = u64::try_from(timeout)
-        .ok()
-        .filter(|t| *t >= 2)
-        .map(|t| t / 2)
-    else {
-        warn!("watchdog timeout of {timeout} s is too short, leaving it disarmed");
-        return;
-    };
-    info!("hardware watchdog armed, {timeout} s timeout");
     tokio::spawn(async move {
         use std::io::Write;
         let mut file = file;
-        let mut tick = tokio::time::interval(Duration::from_secs(interval));
+        let mut tick = tokio::time::interval(interval);
         loop {
             tick.tick().await;
             if let Err(e) = file.write_all(b"\0") {
@@ -167,6 +161,7 @@ fn fatal(message: &str) -> ! {
         update::abandon_trial(&cmdline);
     }
     std::thread::sleep(Duration::from_secs(10));
+    logbuf::flush_console();
     nix::unistd::sync();
     let Err(e) = nix::sys::reboot::reboot(nix::sys::reboot::RebootMode::RB_AUTOBOOT);
     error!("reboot: {e}");
