@@ -14,6 +14,7 @@ trap 'rm -rf "$work"' EXIT
 rm -f "$out"/*.img.xz
 # Init and the example service both build with the repository's pinned toolchain.
 RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")
+: "${RUSTUP_TOOLCHAIN:?no channel in rust-toolchain.toml}"
 export RUSTUP_TOOLCHAIN
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}
 rustup target add aarch64-unknown-linux-musl >/dev/null
@@ -29,8 +30,9 @@ fw_tag=$(git -C "$work/firmware" describe --tags)
     echo
     echo "* [Rust standard library](https://github.com/rust-lang/rust): MIT OR Apache-2.0"
     echo "* [musl](https://musl.libc.org): MIT"
-    (cd "$repo" && cargo tree --locked -p crazy-init --target aarch64-unknown-linux-musl -e normal \
-        --prefix none --format '{p}|{l}|{r}') | grep -v ' (/' | sort -u |
+    (cd "$repo" && cargo tree --locked -p crazy-init --target aarch64-unknown-linux-musl \
+        -e normal,no-proc-macro --prefix none --format '{p}|{l}|{r}') |
+        sed 's/ (\*)$//' | grep -v ' (/' | sort -u |
         while IFS='|' read -r crate licence url; do echo "* [$crate]($url): $licence"; done
 } > "$work/firmware/boot/THIRD-PARTY.md"
 cargo build --release --locked -p crazy-cli --manifest-path "$repo/Cargo.toml"

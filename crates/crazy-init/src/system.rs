@@ -180,8 +180,10 @@ pub(crate) fn mount_disk(disk: &BootDisk) -> (bool, bool) {
 /// File on the boot partition from which an image built without a token takes it.
 const TOKEN_FILE: &str = "token.txt";
 
-/// Shortest token accepted from [`TOKEN_FILE`]. `crazy token` writes 64 characters.
+/// Shortest token accepted from [`TOKEN_FILE`], in bytes. `crazy token` writes 64.
 const MIN_TOKEN_LEN: usize = 32;
+/// Longest [`TOKEN_FILE`] read, in bytes.
+const MAX_TOKEN_FILE: u64 = 4096;
 
 /// Returns the access token hash of an image built without one. A token in [`TOKEN_FILE`] is
 /// hashed into `perm`, the persistent partition if it is mounted, and the file is erased. A new
@@ -215,7 +217,7 @@ pub(crate) fn provisioned_token(boot: &Path, perm: Option<&Path>) -> Option<Stri
 /// Erases a [`TOKEN_FILE`] that an image with its own token ignores.
 pub(crate) fn discard_token_file(boot: &Path) {
     let given = boot.join(TOKEN_FILE);
-    if given.exists() {
+    if given.is_file() {
         warn!("ignoring {TOKEN_FILE}, this image has its own access token");
         erase(&given);
     }
@@ -224,8 +226,13 @@ pub(crate) fn discard_token_file(boot: &Path) {
 /// Reads the token from `path`, without a byte order mark and surrounding white space.
 fn read_token_file(path: &Path) -> Option<String> {
     let mut text = String::new();
-    let read = fs::File::open(path).and_then(|f| f.take(4096).read_to_string(&mut text));
+    let read =
+        fs::File::open(path).and_then(|f| f.take(MAX_TOKEN_FILE + 1).read_to_string(&mut text));
     match read {
+        Ok(n) if n as u64 > MAX_TOKEN_FILE => {
+            warn!("ignoring {TOKEN_FILE}, it is larger than {MAX_TOKEN_FILE} bytes");
+            return None;
+        }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
@@ -235,20 +242,24 @@ fn read_token_file(path: &Path) -> Option<String> {
     }
     let token = text.trim_start_matches('\u{feff}').trim();
     if token.len() < MIN_TOKEN_LEN {
-        warn!("ignoring {TOKEN_FILE}, a token needs at least {MIN_TOKEN_LEN} characters");
+        warn!("ignoring {TOKEN_FILE}, a token needs at least {MIN_TOKEN_LEN} bytes");
         return None;
     }
     Some(token.to_owned())
 }
 
-/// Overwrites the file with zeros before removing it, so the token does not stay in the
-/// file system's free clusters.
+/// Overwrites the file with zeros in place before removing it, so the token does not stay in
+/// the file system's free clusters.
 fn erase(path: &Path) {
-    let erased = fs::metadata(path).and_then(|m| {
-        let len = usize::try_from(m.len()).unwrap_or(0);
-        write_synced(path, &vec![0; len])?;
-        fs::remove_file(path)
-    });
+    let erased = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|mut file| {
+            let len = file.metadata()?.len();
+            std::io::copy(&mut std::io::repeat(0).take(len), &mut file)?;
+            file.sync_all()?;
+            fs::remove_file(path)
+        });
     if let Err(e) = erased {
         warn!("erase {}: {e}", path.display());
     }
@@ -297,8 +308,10 @@ mod tests {
         let hash = hex::encode(Sha256::digest(token.as_bytes()));
         assert_eq!(provisioned_token(&boot, Some(&perm)), None);
 
-        fs::write(boot.join(TOKEN_FILE), "short").unwrap();
-        assert_eq!(provisioned_token(&boot, Some(&perm)), None);
+        for rejected in ["short".to_owned(), "x".repeat(4097)] {
+            fs::write(boot.join(TOKEN_FILE), rejected).unwrap();
+            assert_eq!(provisioned_token(&boot, Some(&perm)), None);
+        }
 
         // Without the persistent partition the token works once, and the file stays.
         fs::write(boot.join(TOKEN_FILE), format!("\u{feff}{token}\r\n")).unwrap();
