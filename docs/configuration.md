@@ -65,6 +65,10 @@ invalid keys, two keys for the same parameter, and empty values or values with c
 characters. Keys of interfaces that appear later, such as `net.ipv4.conf.wlan0.*`, fail with a
 warning.
 
+`crazy build` resolves a `git` source to its commit with the `git` program and caches the build
+in `.crazy/git-target`, keeping only the newest commit per binary. If that fails, or `rev` is not
+a branch, a tag or a full commit hash, the build is not cached.
+
 The access token lives in `.crazy/token`. `CRAZY_TOKEN` overrides it. With `--address` and
 `CRAZY_TOKEN`, `crazy status`, `logs` and `reboot` need no `crazy.toml`.
 

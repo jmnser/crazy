@@ -96,6 +96,8 @@ fn build(
     }
 
     let mut cmd = Command::new("cargo");
+    // The cache directory of a git source and the commit it holds, pruned after a good build.
+    let mut git_cache = None;
     let output = if let Some(path) = &source.path {
         let dir = config.resolve(path);
         check_target_installed(&dir, target)?;
@@ -111,10 +113,17 @@ fn build(
                 "install", "--locked", "--force", "--git", git, "--target", target, "--bin", bin,
             ])
             .arg("--root")
-            .arg(&root)
-            .arg("--target-dir")
-            .arg(target_dir);
-        if let Some(rev) = &source.rev {
+            .arg(&root);
+        // Cargo identifies the workspace crates of a git package by name and version only, so
+        // a target directory shared across commits reuses crates built from an older commit.
+        // Each commit gets its own, and only the newest is kept.
+        if let Some(commit) = resolve_commit(git, source.rev.as_deref()) {
+            let cache = config.state_dir().join("git-target").join(label);
+            cmd.args(["--rev", &commit])
+                .arg("--target-dir")
+                .arg(cache.join(&commit));
+            git_cache = Some((cache, commit));
+        } else if let Some(rev) = &source.rev {
             cmd.args(["--rev", rev]);
         }
         root.join("bin").join(bin)
@@ -142,7 +151,64 @@ fn build(
     if !output.is_file() {
         bail!("{label}: cargo did not produce {}", output.display());
     }
+    if let Some((cache, commit)) = git_cache {
+        remove_other_entries(&cache, &commit);
+    }
     Ok(output)
+}
+
+/// Deletes everything in `dir` except `keep`. A missing `dir` is fine.
+fn remove_other_entries(dir: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().filter(|e| e.file_name() != keep) {
+        if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+            out!("warning: remove {}: {e}", entry.path().display());
+        }
+    }
+}
+
+/// Resolves `rev`, or the default branch without one, to a commit of the repository at `git`.
+/// Returns `None` if `git ls-remote` fails or no branch or tag matches. Git never prompts for
+/// credentials here: cargo reports those problems itself.
+fn resolve_commit(git: &str, rev: Option<&str>) -> Option<String> {
+    if let Some(rev) = rev.filter(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Some(rev.to_owned());
+    }
+    let patterns = match rev {
+        None => vec!["HEAD".to_owned()],
+        Some(rev) => vec![format!("refs/tags/{rev}*"), format!("refs/heads/{rev}")],
+    };
+    let output = Command::new("git")
+        .args(["ls-remote", "--", git])
+        .args(&patterns)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    commit_of(&String::from_utf8_lossy(&output.stdout), rev)
+}
+
+/// Picks the commit of `rev` from `git ls-remote` output. A tag's peeled commit wins over the
+/// tag object, and `None` stands for `HEAD`.
+fn commit_of(refs: &str, rev: Option<&str>) -> Option<String> {
+    let wanted: Vec<String> = match rev {
+        None => vec!["HEAD".to_owned()],
+        Some(rev) => vec![
+            format!("refs/tags/{rev}^{{}}"),
+            format!("refs/tags/{rev}"),
+            format!("refs/heads/{rev}"),
+        ],
+    };
+    wanted.iter().find_map(|name| {
+        refs.lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, r)| r == name)
+            .map(|(sha, _)| sha.to_owned())
+    })
 }
 
 /// Links static musl binaries with `rust-lld`, so no C cross toolchain is needed. A linker
@@ -196,6 +262,60 @@ mod tests {
         };
         let local = init_source(&local, Some("0.2.0"));
         assert_eq!((local.git, local.rev), (None, None));
+    }
+
+    #[test]
+    fn resolves_refs_to_commits() {
+        let refs = "1111111111111111111111111111111111111111\tHEAD\n\
+                    1111111111111111111111111111111111111111\trefs/heads/main\n\
+                    2222222222222222222222222222222222222222\trefs/tags/v0.5.0\n\
+                    3333333333333333333333333333333333333333\trefs/tags/v0.5.0^{}\n\
+                    4444444444444444444444444444444444444444\trefs/tags/v0.4.0\n";
+        let commit = |rev| commit_of(refs, rev);
+        assert_eq!(
+            commit(None).as_deref(),
+            Some("1111111111111111111111111111111111111111")
+        );
+        assert_eq!(
+            commit(Some("main")).as_deref(),
+            Some("1111111111111111111111111111111111111111")
+        );
+        // Annotated tags resolve to their commit, lightweight tags to themselves.
+        assert_eq!(
+            commit(Some("v0.5.0")).as_deref(),
+            Some("3333333333333333333333333333333333333333")
+        );
+        assert_eq!(
+            commit(Some("v0.4.0")).as_deref(),
+            Some("4444444444444444444444444444444444444444")
+        );
+        assert_eq!(commit(Some("1234abc")), None);
+        let sha = "5555555555555555555555555555555555555555";
+        assert_eq!(resolve_commit("unused", Some(sha)).as_deref(), Some(sha));
+    }
+
+    #[test]
+    fn resolves_refs_of_a_local_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["tag", "-a", "-m", "v1", "v1"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let url = format!("file://{}", dir.path().display());
+        assert_eq!(resolve_commit(&url, None), Some(commit.clone()));
+        assert_eq!(resolve_commit(&url, Some("v1")), Some(commit.clone()));
+        assert_eq!(resolve_commit(&url, Some("main")), Some(commit));
+        assert_eq!(resolve_commit(&url, Some("nope")), None);
     }
 
     #[test]

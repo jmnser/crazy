@@ -53,8 +53,11 @@ itself. Check and clear it on another computer with `sudo fsck.fat -a /dev/sdX1`
 All boot output and service logs go to the UART on GPIO 14 and 15 at 115200 baud. Connect a
 3.3 V USB serial adapter and run `picocom -b 115200 /dev/ttyUSB0`. On a Pi 3 this is the mini
 UART, whose baud rate follows the core clock. crazyOS sets `enable_uart=1` and pins the clock
-with `core_freq=250`, so the console stays readable while the CPU is busy. For the full PL011
-UART, add `dtoverlay=disable-bt` to `kernel.config_txt`, which turns off Bluetooth.
+with `core_freq=250`, so the console stays readable while the CPU is busy. Pi 4 images keep the
+firmware's clock settings, since `core_freq=250` would halve the Pi 4 core clock. If a Pi 4
+console is garbled under load, add `core_freq_min=500` to `kernel.config_txt`, which keeps the
+core clock at its default, or `core_freq_fixed=1`. For the full PL011 UART, add
+`dtoverlay=disable-bt` to `kernel.config_txt`, which turns off Bluetooth.
 
 ## Pi 3 and Zero 2 W
 
