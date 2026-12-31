@@ -32,6 +32,10 @@ ntp = ["pool.ntp.org"]        # Empty list disables NTP.
 ssid = "home"
 interface = "wlan0"           # Default wlan0. Must also be listed in network.dhcp.
 
+[sysctl]                      # Optional. Written to /proc/sys after the modules are loaded.
+"net.ipv4.ip_forward" = "1"
+"net.ipv6.conf.all.forwarding" = "1"
+
 [http]
 listen = "0.0.0.0:80"
 
@@ -53,6 +57,13 @@ capabilities = ["CAP_NET_BIND_SERVICE"]
 wait_for_network = true       # Start once DHCP has an address.
 wait_for_clock = true         # Start once NTP has set the clock.
 ```
+
+Init writes the `sysctl` values once, in key order, after loading the modules and before the
+network and the services start. Values are strings. Keys separate their parts with `.`, or with
+`/` when a part contains a dot, such as `net/ipv4/conf/eth0.10/rp_filter`. `crazy build` rejects
+invalid keys, two keys for the same parameter, and empty values or values with control
+characters. Keys of interfaces that appear later, such as `net.ipv4.conf.wlan0.*`, fail with a
+warning.
 
 The access token lives in `.crazy/token`. `CRAZY_TOKEN` overrides it.
 

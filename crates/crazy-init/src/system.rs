@@ -1,5 +1,6 @@
 //! Early boot: mounts, kernel modules, the boot disk and the clock floor.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -61,6 +62,25 @@ pub(crate) fn mount_api_filesystems() {
             // EBUSY: the kernel may have mounted devtmpfs already.
             Ok(()) | Err(nix::errno::Errno::EBUSY) => {}
             Err(e) => warn!("mount {fstype} on {target}: {e}"),
+        }
+    }
+}
+
+/// Writes kernel parameters to `/proc/sys`. Failures are logged, and the others still apply.
+pub(crate) fn apply_sysctls(params: &BTreeMap<String, String>) {
+    for (key, value) in params {
+        let Some(path) = crazy_core::config::sysctl_path(key) else {
+            warn!("invalid sysctl {key:?}");
+            continue;
+        };
+        // Without O_CREAT, a mistyped key fails with ENOENT.
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .open(Path::new("/proc/sys").join(path))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, value.as_bytes()));
+        match written {
+            Ok(()) => info!("sysctl {key} = {value:?}"),
+            Err(e) => warn!("sysctl {key}: {e}"),
         }
     }
 }

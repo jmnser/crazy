@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Boots a fresh appliance in QEMU, pushes an A/B update and checks that it is committed, then
-# pushes a broken update and checks that the device rolls back.
+# Boots a fresh appliance in QEMU, checks that it applied its sysctl, pushes an A/B update and
+# checks that it is committed, then pushes a broken update and checks that the device rolls back.
 #
 # Usage: scripts/e2e-qemu.sh [kernel-image] [modules-dir]
 # Without arguments, it uses the newest kernel in /usr/lib/modules or /boot.
@@ -35,6 +35,7 @@ crazy=$repo/target/release/crazy
 cd "$work/demo"
 sed -i "s|^image = .*|image = \"$kernel\"|; s|^modules_dir = .*|modules_dir = \"$modules\"|" crazy.toml
 printf '\n[init]\npath = "%s"\n' "$repo" >> crazy.toml
+printf '\n[sysctl]\n"net.ipv4.ip_forward" = "1"\n' >> crazy.toml
 # Short trial windows keep the rollback case fast.
 sed -i 's/^board = .*/&\ncommit_after_secs = 5\ntrial_deadline_secs = 40/' crazy.toml
 
@@ -51,6 +52,7 @@ for _ in $(seq 120); do
 done
 cat "$work/status" || { cat "$work/console.log"; exit 1; }
 grep -q 'hello .*running' "$work/status" || { cat "$work/console.log"; exit 1; }
+"$crazy" logs -a "localhost:$port" | grep -q 'sysctl net.ipv4.ip_forward = "1"'
 
 "$crazy" update -a "localhost:$port"
 "$crazy" status -a "localhost:$port" | tee "$work/status"

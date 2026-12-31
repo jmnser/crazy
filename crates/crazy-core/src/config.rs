@@ -27,6 +27,10 @@ pub struct RuntimeConfig {
     /// NTP servers to set the clock from. Empty disables NTP.
     #[serde(default)]
     pub ntp_servers: Vec<String>,
+    /// Kernel parameters that init writes to `/proc/sys` after loading the modules, such as
+    /// `net.ipv4.ip_forward = "1"`.
+    #[serde(default)]
+    pub sysctl: BTreeMap<String, String>,
     /// The management HTTP server.
     pub http: Http,
     /// Build time in seconds since the Unix epoch. Init never sets the clock earlier than this,
@@ -159,6 +163,25 @@ const fn default_id() -> u32 {
     1000
 }
 
+/// The path of kernel parameter `key` below `/proc/sys`, or `None` if the key is invalid.
+///
+/// As with `sysctl(8)`, components are separated by `.`, or by `/` when a component contains a
+/// dot, such as the interface in `net/ipv4/conf/eth0.10/rp_filter`.
+#[must_use]
+pub fn sysctl_path(key: &str) -> Option<String> {
+    let separator = if key.contains('/') { '/' } else { '.' };
+    let parts: Vec<&str> = key.split(separator).collect();
+    let valid = parts.iter().all(|part| {
+        !part.is_empty()
+            && *part != "."
+            && *part != ".."
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    });
+    valid.then(|| parts.join("/"))
+}
+
 impl RuntimeConfig {
     /// Parses the runtime config.
     pub fn parse(s: &str) -> Result<Self, toml::de::Error> {
@@ -200,6 +223,27 @@ mod tests {
             RuntimeConfig::parse(&config.render().unwrap()).unwrap(),
             config
         );
+    }
+
+    #[test]
+    fn maps_sysctl_keys() {
+        assert_eq!(
+            sysctl_path("net.ipv4.ip_forward").as_deref(),
+            Some("net/ipv4/ip_forward")
+        );
+        assert_eq!(
+            sysctl_path("net/ipv4/conf/eth0.10/rp_filter").as_deref(),
+            Some("net/ipv4/conf/eth0.10/rp_filter")
+        );
+        for bad in [
+            "",
+            "net..ip_forward",
+            "net/../kernel",
+            "/net/ipv4",
+            "net.ipv4.ip forward",
+        ] {
+            assert_eq!(sysctl_path(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
