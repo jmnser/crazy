@@ -1,5 +1,5 @@
-//! A minimal generic netlink client: resolves a family and sends requests that only need an
-//! acknowledgement.
+//! A minimal generic netlink client: resolves a family, sends requests that need an
+//! acknowledgement and runs dumps.
 
 use std::io::{self, Read as _};
 use std::time::Duration;
@@ -115,41 +115,46 @@ impl Genl {
         let mut buf = vec![0u8; 16 * 1024];
         loop {
             let n = (&self.sock).read(&mut buf)?;
-            let mut rest = &buf[..n];
-            while rest.len() >= 16 {
-                let len = u32::from_ne_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
-                let kind = u16::from_ne_bytes([rest[4], rest[5]]);
-                let seq = u32::from_ne_bytes([rest[8], rest[9], rest[10], rest[11]]);
-                if len < 16 || len > rest.len() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "bad netlink message",
-                    ));
-                }
-                let body = &rest[16..len];
-                rest = &rest[len.next_multiple_of(4).min(rest.len())..];
-                if seq != self.seq {
-                    continue;
-                }
-                if kind == NLMSG_DONE {
-                    return Ok(replies);
-                }
-                if kind == NLMSG_ERROR {
-                    let code = body
-                        .get(..4)
-                        .map_or(0, |b| i32::from_ne_bytes([b[0], b[1], b[2], b[3]]));
-                    return if code == 0 {
-                        Ok(replies)
-                    } else {
-                        Err(io::Error::from_raw_os_error(-code))
-                    };
-                }
-                if let Some(payload) = body.get(4..) {
-                    replies.push(payload.to_vec());
-                }
+            if let Some(result) = parse_replies(&buf[..n], self.seq, &mut replies) {
+                return result.map(|()| replies);
             }
         }
     }
+}
+
+/// Collects the payloads of the replies to request `seq` in one datagram. Returns the outcome
+/// once the acknowledgement or the end of a dump arrives, both of which carry an errno.
+fn parse_replies(mut rest: &[u8], seq: u32, replies: &mut Vec<Vec<u8>>) -> Option<io::Result<()>> {
+    while rest.len() >= 16 {
+        let len = u32::from_ne_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        let kind = u16::from_ne_bytes([rest[4], rest[5]]);
+        let msg_seq = u32::from_ne_bytes([rest[8], rest[9], rest[10], rest[11]]);
+        if len < 16 || len > rest.len() {
+            return Some(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bad netlink message",
+            )));
+        }
+        let body = &rest[16..len];
+        rest = &rest[len.next_multiple_of(4).min(rest.len())..];
+        if msg_seq != seq {
+            continue;
+        }
+        if kind == NLMSG_ERROR || kind == NLMSG_DONE {
+            let code = body
+                .get(..4)
+                .map_or(0, |b| i32::from_ne_bytes([b[0], b[1], b[2], b[3]]));
+            return Some(if code < 0 {
+                Err(io::Error::from_raw_os_error(-code))
+            } else {
+                Ok(())
+            });
+        }
+        if let Some(payload) = body.get(4..) {
+            replies.push(payload.to_vec());
+        }
+    }
+    None
 }
 
 /// Iterates over the attributes in `buf` as `(type, payload)`.
@@ -166,6 +171,37 @@ pub(crate) fn attrs(mut buf: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn message(kind: u16, seq: u32, body: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(16 + body.len()).unwrap();
+        let mut msg = [&len.to_ne_bytes()[..], &kind.to_ne_bytes(), &[0, 0]].concat();
+        msg.extend_from_slice(&seq.to_ne_bytes());
+        msg.extend_from_slice(&[0; 4]);
+        msg.extend_from_slice(body);
+        msg.resize(msg.len().next_multiple_of(4), 0);
+        msg
+    }
+
+    #[test]
+    fn parses_replies() {
+        let mut replies = Vec::new();
+        let reply = message(30, 7, &[1, 0, 0, 0, 9, 9]);
+        let other = message(30, 6, &[1, 0, 0, 0, 8]);
+        let done = message(NLMSG_DONE, 7, &0i32.to_ne_bytes());
+        let datagram = [reply, other, done].concat();
+        assert!(matches!(
+            parse_replies(&datagram, 7, &mut replies),
+            Some(Ok(()))
+        ));
+        assert_eq!(replies, [vec![9, 9]]);
+
+        let failed = message(NLMSG_DONE, 7, &(-95i32).to_ne_bytes());
+        let err = parse_replies(&failed, 7, &mut replies)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(95));
+        assert!(parse_replies(&message(30, 7, &[1, 0, 0, 0]), 7, &mut replies).is_none());
+    }
 
     #[test]
     fn attributes_round_trip() {

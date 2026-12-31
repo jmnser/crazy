@@ -19,8 +19,8 @@ use self::netlink::{Attrs, Genl};
 use crate::sys::{self, EapolSocket};
 
 const CMD_NEW_KEY: u8 = 11;
-const CMD_GET_STATION: u8 = 17;
 const CMD_SET_STATION: u8 = 18;
+const CMD_GET_SCAN: u8 = 32;
 const CMD_CONNECT: u8 = 46;
 const CMD_DISCONNECT: u8 = 48;
 const ATTR_IFINDEX: u16 = 3;
@@ -30,6 +30,7 @@ const ATTR_KEY_IDX: u16 = 8;
 const ATTR_KEY_CIPHER: u16 = 9;
 const ATTR_KEY_SEQ: u16 = 10;
 const ATTR_IE: u16 = 42;
+const ATTR_BSS: u16 = 47;
 const ATTR_SSID: u16 = 52;
 const ATTR_AUTH_TYPE: u16 = 53;
 const ATTR_KEY_TYPE: u16 = 55;
@@ -47,9 +48,14 @@ const AUTHTYPE_OPEN_SYSTEM: u32 = 0;
 const CIPHER_CCMP: u32 = 0x000f_ac04;
 const AKM_PSK: u32 = 0x000f_ac02;
 const STA_FLAG_AUTHORIZED: u32 = 1;
+const BSS_BSSID: u16 = 1;
+const BSS_STATUS: u16 = 9;
+const BSS_STATUS_ASSOCIATED: u32 = 1;
 
 /// How long association and the 4-way handshake may take.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Minimum time between BSS lookups for EAPOL frames from unknown senders.
+const LOOKUP_INTERVAL: Duration = Duration::from_secs(1);
 /// How long the carrier may be lost before init joins again.
 const CARRIER_GRACE: Duration = Duration::from_secs(5);
 
@@ -114,6 +120,7 @@ fn session(wifi: &Wifi, pmk: [u8; 32], ready: &watch::Sender<bool>) -> Result<()
 
     let mut supplicant = Supplicant::new(pmk, own);
     let mut ap: Option<[u8; 6]> = None;
+    let mut last_lookup = Instant::now();
     let mut handshake_warned = false;
     let started = Instant::now();
     let mut carrier_lost: Option<Instant> = None;
@@ -123,11 +130,20 @@ fn session(wifi: &Wifi, pmk: [u8; 32], ready: &watch::Sender<bool>) -> Result<()
             Ok((n, from)) => {
                 // EAPOL frames count only from the associated access point. A new one, after
                 // a roam or a re-association, starts the handshake over.
-                if ap != Some(from) {
-                    let current = associated_ap(&mut nl, index).unwrap_or(Some(from));
-                    if current != ap {
-                        ap = current;
-                        supplicant = Supplicant::new(pmk, own);
+                if ap != Some(from) && (ap.is_none() || last_lookup.elapsed() >= LOOKUP_INTERVAL) {
+                    last_lookup = Instant::now();
+                    match associated_bss(&mut nl, index) {
+                        Ok(Some(bssid)) if Some(bssid) != ap => {
+                            ap = Some(bssid);
+                            supplicant = Supplicant::new(pmk, own);
+                        }
+                        Ok(_) => {}
+                        // Without the BSS list, trust the first sender of this session.
+                        Err(e) if ap.is_none() => {
+                            debug!("{iface}: associated BSS: {e}");
+                            ap = Some(from);
+                        }
+                        Err(e) => debug!("{iface}: associated BSS: {e}"),
                     }
                 }
                 if ap != Some(from) {
@@ -196,25 +212,28 @@ fn apply_keys(nl: &mut Genl, ifindex: u32, ap: [u8; 6], reply: &Reply) -> Result
                 .bytes(ATTR_MAC, &ap)
                 .bytes(ATTR_STA_FLAGS2, &flags),
         );
-        // FullMAC drivers such as brcmfmac open the port themselves and reject the request.
-        if let Err(e) = result {
-            debug!("authorize {ap:02x?}: {e}");
+        // FullMAC drivers such as brcmfmac open the port themselves and may reject the request.
+        match result {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EINVAL)) => {
+                debug!("authorize {ap:02x?}: {e}");
+            }
+            Err(e) => warn!("authorize {ap:02x?}: {e}"),
+            Ok(()) => {}
         }
     }
     Ok(())
 }
 
-/// The address of the access point the interface is associated with. `Ok(None)` while it is
-/// not associated, an error if the driver cannot list stations.
-fn associated_ap(nl: &mut Genl, ifindex: u32) -> io::Result<Option<[u8; 6]>> {
-    let stations = nl.dump(
-        CMD_GET_STATION,
-        &Attrs::default().u32(ATTR_IFINDEX, ifindex),
-    )?;
-    Ok(stations.iter().find_map(|payload| {
-        netlink::attrs(payload)
-            .find(|(kind, _)| *kind == ATTR_MAC)
-            .and_then(|(_, mac)| mac.try_into().ok())
+/// The BSSID that `cfg80211` lists as associated, with `FullMAC` and `mac80211` drivers alike.
+/// `Ok(None)` while the interface is not associated.
+fn associated_bss(nl: &mut Genl, ifindex: u32) -> io::Result<Option<[u8; 6]>> {
+    let bss_list = nl.dump(CMD_GET_SCAN, &Attrs::default().u32(ATTR_IFINDEX, ifindex))?;
+    Ok(bss_list.iter().find_map(|payload| {
+        let (_, bss) = netlink::attrs(payload).find(|(kind, _)| *kind == ATTR_BSS)?;
+        let associated = netlink::attrs(bss)
+            .any(|(kind, data)| kind == BSS_STATUS && data == BSS_STATUS_ASSOCIATED.to_ne_bytes());
+        let bssid = netlink::attrs(bss).find(|(kind, _)| *kind == BSS_BSSID)?.1;
+        associated.then(|| bssid.try_into().ok()).flatten()
     }))
 }
 

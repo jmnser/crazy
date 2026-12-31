@@ -66,7 +66,7 @@ WPA3-only and enterprise networks are not supported.
 
    ```toml
    [kernel]
-   modules = ["brcmfmac", "brcmfmac-cyw"]
+   modules = ["brcmfmac", "brcmfmac-cyw", "brcmfmac-wcc"]
    modules_dir = "firmware/modules/6.18.33-v8+"
    lib_firmware_dir = "lib-firmware"
 
@@ -85,5 +85,5 @@ WPA3-only and enterprise networks are not supported.
 
 4. Build and flash as above. The console shows `wlan0: joined "home"`, then the DHCP address.
 
-`brcmfmac` loads its vendor module with `modprobe`, which crazyOS does not have, so it must be
-listed: `brcmfmac-cyw` for the Pi 3B and Zero 2 W, `brcmfmac-wcc` for the Pi 3B+ and 3A+.
+`brcmfmac` loads a vendor module with `modprobe`, which crazyOS does not have, so both are
+listed. Which one a chip needs differs between kernel versions, and the unused one is harmless.
