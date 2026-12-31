@@ -54,9 +54,9 @@ const BSS_STATUS_ASSOCIATED: u32 = 1;
 
 /// How long association and the 4-way handshake may take.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// Minimum time between BSS lookups for EAPOL frames from other senders, before and after the
-/// access point is known.
+/// Minimum time between BSS lookups while the access point is unknown.
 const LOOKUP_INTERVAL_UNKNOWN: Duration = Duration::from_millis(100);
+/// Minimum time between BSS lookups for EAPOL frames from other senders than the access point.
 const LOOKUP_INTERVAL_KNOWN: Duration = Duration::from_secs(1);
 /// How long the carrier may be lost before init joins again.
 const CARRIER_GRACE: Duration = Duration::from_secs(5);
@@ -156,7 +156,9 @@ fn session(wifi: &Wifi, pmk: [u8; 32], ready: &watch::Sender<bool>) -> Result<()
                 }
                 if ap != Some(from) {
                     if ap.is_none() && !unknown_bss_logged {
-                        info!("{iface}: EAPOL from {from:02x?}, but no associated BSS is listed");
+                        info!(
+                            "{iface}: EAPOL from {from:02x?}, but no associated BSS is listed yet"
+                        );
                         unknown_bss_logged = true;
                     } else {
                         debug!("{iface}: ignoring EAPOL from {from:02x?}");
