@@ -390,6 +390,7 @@ dependencies = [
  "crazy-core",
  "crazy-image",
  "dhcproto",
+ "getrandom",
  "hex",
  "hmac",
  "http-body-util",

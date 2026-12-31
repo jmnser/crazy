@@ -1,7 +1,8 @@
 //! The management HTTP server: status page, JSON API, logs, updates and metrics.
 //!
 //! Every request needs the access token, as `Authorization: Bearer <token>` or as the password
-//! of HTTP Basic auth, so browsers can use the status page.
+//! of HTTP Basic auth, so browsers can use the status page. The exception is pairing, which
+//! sets the token of a device that has none.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -15,13 +16,14 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
 use base64::Engine as _;
-use crazy_core::api::{Status, UpdateResponse};
+use crazy_core::api::{PairRequest, Status, UpdateResponse};
 use http_body_util::BodyExt as _;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::logbuf;
+use crate::pairing::{self, PairError};
 use crate::shutdown::Kind;
 use crate::state::State;
 use crate::supervisor::Control;
@@ -64,6 +66,7 @@ fn router(state: AppState) -> Router {
         .route("/api/poweroff", post(poweroff))
         .route("/metrics", get(metrics))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
+        .route("/api/pair", post(pair))
         .with_state(state)
 }
 
@@ -77,7 +80,7 @@ async fn auth(AxumState(state): AxumState<AppState>, request: Request, next: Nex
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(token_from_header);
-    if token.is_some_and(|t| token_matches(&t, &state.config.http.token_sha256)) {
+    if token.is_some_and(|t| token_matches(&t, &state.token_sha256())) {
         return next.run(request).await;
     }
     (
@@ -89,6 +92,34 @@ async fn auth(AxumState(state): AxumState<AppState>, request: Request, next: Nex
         "missing or wrong access token\n",
     )
         .into_response()
+}
+
+async fn pair(
+    AxumState(state): AxumState<AppState>,
+    headers: HeaderMap,
+    axum::Json(request): axum::Json<PairRequest>,
+) -> Response {
+    if cross_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin request refused\n").into_response();
+    }
+    match pairing::pair(&state, &request.code, &request.token_sha256) {
+        Ok(()) => (StatusCode::OK, "paired\n").into_response(),
+        Err(PairError::Paired) => (
+            StatusCode::CONFLICT,
+            "the device already has an access token\n",
+        )
+            .into_response(),
+        Err(PairError::BadHash) => (
+            StatusCode::BAD_REQUEST,
+            "token_sha256 must be 64 hex digits\n",
+        )
+            .into_response(),
+        Err(PairError::WrongCode) => {
+            // Slows down guessing on top of the code change after a few wrong attempts.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            (StatusCode::FORBIDDEN, "wrong pairing code\n").into_response()
+        }
+    }
 }
 
 /// Whether a request comes from another site's page. Browsers resend cached Basic credentials

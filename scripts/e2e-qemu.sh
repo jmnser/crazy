@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Boots a fresh appliance in QEMU, checks that it applied its sysctl, pushes an A/B update and
-# checks that it is committed, then pushes a broken update and checks that the device rolls back.
+# Boots a fresh appliance built without a token in QEMU, pairs it with the code from its
+# console, checks that it applied its sysctl, pushes an A/B update and checks that it is
+# committed, then pushes a broken update and checks that the device rolls back.
 #
 # Usage: scripts/e2e-qemu.sh [kernel-image] [modules-dir]
 # Without arguments, it uses the newest kernel in /usr/lib/modules or /boot.
@@ -39,9 +40,21 @@ printf '\n[sysctl]\n"net.ipv4.ip_forward" = "1"\n' >> crazy.toml
 # Short trial windows keep the rollback case fast.
 sed -i 's/^board = .*/&\ncommit_after_secs = 5\ntrial_deadline_secs = 40/' crazy.toml
 
-"$crazy" build
+"$crazy" build --no-token
 "$crazy" run --port "$port" > "$work/console.log" 2>&1 < /dev/null &
 qemu_pid=$!
+
+for _ in $(seq 120); do
+    code=$(grep -o 'pairing code [A-Z0-9]\{4\}-[A-Z0-9]\{4\}' "$work/console.log" | tail -1 | cut -d' ' -f3 || true)
+    # The API is up and locked once it answers 401.
+    [[ -n $code && $(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$port/") == 401 ]] && break
+    sleep 1
+done
+[[ -n $code ]] || { echo "no pairing code on the console"; cat "$work/console.log"; exit 1; }
+wrong=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    -d '{"code":"AAAA-AAAA","token_sha256":"'"$(printf '0%.0s' {1..64})"'"}' "http://localhost:$port/api/pair")
+[[ $wrong == 403 ]] || { echo "a wrong pairing code got HTTP $wrong"; exit 1; }
+"$crazy" pair -a "localhost:$port" "$code"
 
 for _ in $(seq 120); do
     if "$crazy" status -a "localhost:$port" > "$work/status" 2>/dev/null \

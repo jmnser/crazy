@@ -127,6 +127,14 @@ enum Cmd {
         #[command(flatten)]
         device: DeviceArgs,
     },
+    /// Give a device without an access token this appliance's token, using the pairing code
+    /// that the device prints on its consoles.
+    Pair {
+        #[command(flatten)]
+        device: DeviceArgs,
+        /// The pairing code, such as K7QM-3XPA.
+        code: String,
+    },
     /// Print the access token, creating it if there is none. The status page asks for it, and
     /// an image built with `--no-token` reads it from `token.txt` on the boot partition.
     Token {
@@ -208,6 +216,13 @@ fn run(cli: Cli) -> Result<()> {
             let (_, dev) = connect(&device)?;
             dev.post("/api/reboot")?;
             out!("rebooting");
+            Ok(())
+        }
+        Cmd::Pair { device, code } => {
+            let token = token(&Config::load(&device.config.config)?, true)?;
+            let (_, dev) = connect(&device)?;
+            dev.pair(&code, &hex::encode(Sha256::digest(token.as_bytes())))?;
+            out!("paired, the device now takes this appliance's token");
             Ok(())
         }
         Cmd::Token { config } => {

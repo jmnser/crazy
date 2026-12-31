@@ -8,15 +8,18 @@ runs the `hello` example service. It has no access token, so you add your own.
 1. Write `crazyos_<version>_pi3b.img.xz` to the SD card with Raspberry Pi Imager ("Use custom"),
    or: `xz -dc crazyos_*_pi3b.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync`.
 2. Create an appliance, whose token the card gets: `crazy new kitchen --board pi3 && cd kitchen`.
-3. Mount the card's `CRAZYBOOT` partition, write the token to it and eject the card:
-   `crazy token > /media/$USER/CRAZYBOOT/token.txt`.
-4. Boot the Pi with Ethernet connected. It stores the token's hash and erases `token.txt`.
+3. Boot the Pi with Ethernet connected. Until it has a token, it prints a pairing code on the
+   serial console and the screen every minute: `pairing code K7QM-3XPA, pair with: ...`.
+4. Pair it: `crazy pair -a crazyos K7QM-3XPA`. The device stores the hash of the appliance's
+   token, and the code is void.
 5. Check it with `crazy status -a crazyos`.
 6. Get the firmware and a kernel as in [kernel.md](kernel.md), then replace the example with
    your appliance: `crazy update -a crazyos`.
 
-To reset a forgotten token, write a new `token.txt` the same way. Only images built without a
-token read it; an image from `crazy build` erases it unread.
+Without a console, write the token to the card instead of step 3 and 4: mount its `CRAZYBOOT`
+partition, run `crazy token > /media/$USER/CRAZYBOOT/token.txt`, eject the card and boot. The
+device stores the token's hash and erases the file. A new `token.txt` also resets a forgotten
+token. Only images built without a token read it; an image from `crazy build` erases it unread.
 
 ## First install
 

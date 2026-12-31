@@ -7,6 +7,7 @@ mod http;
 mod logbuf;
 mod net;
 mod ntp;
+mod pairing;
 mod shutdown;
 mod state;
 mod supervisor;
@@ -91,7 +92,8 @@ fn main() {
         Err(e) => fatal(&format!("start async runtime: {e}")),
     };
     let services = config.services.iter().cloned().map(Service::new).collect();
-    let state = Arc::new(State::new(config, init_log, services, boot));
+    let token_store = perm_mounted.then(|| Path::new("/perm").join(system::TOKEN_STORE));
+    let state = Arc::new(State::new(config, init_log, services, boot, token_store));
     runtime.block_on(run(state, perm_mounted));
     fatal("init's main loop ended");
 }
@@ -126,6 +128,7 @@ async fn run(state: Arc<State>, perm_mounted: bool) {
             perm_mounted,
         ));
     }
+    tokio::spawn(pairing::announce(state.clone()));
     if state.boot().trial {
         tokio::spawn(update::watch_trial(state.clone()));
     }

@@ -1,0 +1,179 @@
+//! Pairing for a device without an access token. Init prints a one-time code on its consoles,
+//! and `crazy pair` sends the code with the SHA-256 of a new token. Only someone who can see a
+//! console can set the token, and the token itself does not cross the network.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tracing::{info, warn};
+
+use crate::state::{State, lock};
+
+/// Code characters, without the easily confused 0, O, 1 and I. Eight of them give 40 bits.
+const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CODE_LEN: usize = 8;
+/// Wrong codes after which a new code replaces the current one.
+const MAX_FAILURES: u32 = 3;
+/// How often the code is printed again, for consoles attached after boot.
+const ANNOUNCE_EVERY: Duration = Duration::from_secs(60);
+
+/// Why a pairing request was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PairError {
+    /// The device already has a token.
+    Paired,
+    WrongCode,
+    /// `token_sha256` is not 64 hex digits.
+    BadHash,
+}
+
+/// The current pairing code and the wrong attempts against it.
+#[derive(Debug)]
+pub(crate) struct Code {
+    code: String,
+    failures: u32,
+}
+
+impl Code {
+    /// Draws a code from the kernel's random pool. `None` if that fails, which disables pairing
+    /// rather than risk a guessable code.
+    pub(crate) fn new() -> Option<Self> {
+        let mut bytes = [0u8; CODE_LEN];
+        if let Err(e) = getrandom::fill(&mut bytes) {
+            warn!("no pairing code: {e}");
+            return None;
+        }
+        let code = bytes
+            .iter()
+            .map(|b| char::from(ALPHABET[usize::from(b % 32)]))
+            .collect();
+        Some(Self { code, failures: 0 })
+    }
+
+    /// The code as printed, such as `K7QM-3XPA`.
+    fn display(&self) -> String {
+        format!("{}-{}", &self.code[..4], &self.code[4..])
+    }
+
+    /// Compares in constant time, ignoring case, dashes and spaces.
+    fn matches(&self, given: &str) -> bool {
+        let given: Vec<u8> = given
+            .bytes()
+            .filter(|b| !matches!(b, b'-' | b' '))
+            .map(|b| b.to_ascii_uppercase())
+            .collect();
+        given.len() == self.code.len()
+            && given
+                .iter()
+                .zip(self.code.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
+    }
+}
+
+/// Sets the token hash if `code` is the current pairing code.
+pub(crate) fn pair(state: &State, code: &str, token_sha256: &str) -> Result<(), PairError> {
+    let mut token = state.token_sha256_mut();
+    if !token.is_empty() {
+        return Err(PairError::Paired);
+    }
+    if token_sha256.len() != 64 || !token_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(PairError::BadHash);
+    }
+    let mut pairing = lock(&state.pairing);
+    let Some(current) = pairing.as_mut() else {
+        return Err(PairError::WrongCode);
+    };
+    if !current.matches(code) {
+        current.failures += 1;
+        if current.failures >= MAX_FAILURES {
+            *pairing = Code::new();
+            if let Some(new) = pairing.as_ref() {
+                warn!(
+                    "{MAX_FAILURES} wrong pairing codes, the new code is {}",
+                    new.display()
+                );
+            }
+        }
+        return Err(PairError::WrongCode);
+    }
+    let hash = token_sha256.to_ascii_lowercase();
+    let stored = (state.token_store.as_ref())
+        .map(|store| crate::system::write_synced(store, hash.as_bytes()));
+    match stored {
+        Some(Ok(())) => info!("paired, the access token is stored"),
+        Some(Err(e)) => warn!("store the access token: {e}, it holds for this boot only"),
+        None => warn!("paired without a persistent partition, the token holds for this boot only"),
+    }
+    *token = hash;
+    *pairing = None;
+    Ok(())
+}
+
+/// Prints the pairing code with the command that uses it until the device is paired.
+pub(crate) async fn announce(state: Arc<State>) {
+    loop {
+        let Some(code) = lock(&state.pairing).as_ref().map(Code::display) else {
+            return;
+        };
+        let address = state
+            .addresses()
+            .first()
+            .and_then(|a| a.split('/').next().map(str::to_owned))
+            .unwrap_or_else(|| state.hostname.clone());
+        info!("pairing code {code}, pair with: crazy pair -a {address} {code}");
+        tokio::time::sleep(ANNOUNCE_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_random_and_forgiving_to_type() {
+        let code = Code::new().unwrap();
+        assert_eq!(code.code.len(), CODE_LEN);
+        assert!(code.code.bytes().all(|b| ALPHABET.contains(&b)));
+        assert_ne!(code.code, Code::new().unwrap().code);
+        assert!(code.matches(&code.display().to_ascii_lowercase()));
+        assert!(code.matches(&code.code));
+        assert!(!code.matches(&code.code[1..]));
+        assert!(!code.matches(""));
+    }
+
+    #[test]
+    fn pairs_once_with_the_right_code() {
+        let config = crazy_core::config::RuntimeConfig::parse(
+            r#"
+            board = "pi3"
+            hostname = "crazy"
+            version = "1"
+            http = { listen = "[::]:80", token_sha256 = "" }
+            "#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("token.sha256");
+        let state = State::new(
+            config,
+            crate::logbuf::shared(1024),
+            Vec::new(),
+            crate::state::BootInfo::default(),
+            Some(store.clone()),
+        );
+        let hash = "ab".repeat(32);
+        let code = || lock(&state.pairing).as_ref().unwrap().code.clone();
+
+        assert_eq!(pair(&state, &code(), "abc"), Err(PairError::BadHash));
+        let first = code();
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(pair(&state, "WRONG-CODE", &hash), Err(PairError::WrongCode));
+        }
+        assert_ne!(code(), first, "a new code replaces one that was guessed at");
+        assert_eq!(pair(&state, &code(), &hash.to_ascii_uppercase()), Ok(()));
+        assert_eq!(state.token_sha256(), hash);
+        assert_eq!(std::fs::read_to_string(&store).unwrap(), hash);
+        assert_eq!(pair(&state, &first, &hash), Err(PairError::Paired));
+    }
+}
