@@ -19,8 +19,8 @@ const CODE_LEN: usize = 8;
 /// Longest wait between a client's attempts after wrong codes. The wait doubles from one
 /// second, so guessing 40 bits takes far longer than any device stays unpaired.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// Clients whose wrong attempts are remembered. Clients beyond it share one wait, so many
-/// addresses can neither guess faster nor keep everyone else out.
+/// Clients whose wrong attempts are remembered. Clients beyond it share one more entry and its
+/// wait, so many addresses cannot guess faster.
 const MAX_CLIENTS: usize = 256;
 /// How often the code is printed again, for consoles attached after boot.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(60);
@@ -38,8 +38,9 @@ pub(crate) enum PairError {
 }
 
 /// The pairing code of this boot and the wrong attempts against it, per client. The code never
-/// changes and a client waits for its own mistakes, so others on the network can at most slow
-/// the owner down.
+/// changes, so nobody can make the one on the console stale. A host that shares the owner's
+/// wait, through the overflow entry or the same IPv6 /64, can block pairing while it keeps
+/// guessing; `token.txt` always works.
 #[derive(Debug)]
 pub(crate) struct Code {
     value: String,
@@ -117,7 +118,7 @@ pub(crate) fn pair(
         .retain(|_, a| now < a.next + 10 * MAX_BACKOFF);
     let mut client = client_key(client);
     if current.clients.len() >= MAX_CLIENTS && !current.clients.contains_key(&client) {
-        client = IpAddr::from([0u8; 16]);
+        client = IpAddr::from([0, 0, 0, 0]);
     }
     if current.clients.get(&client).is_some_and(|a| now < a.next) {
         return Err(PairError::TooSoon);

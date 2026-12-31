@@ -56,8 +56,9 @@ Services run as uid and gid 1000 unless configured otherwise. Capabilities liste
   on its consoles, or the device finds a `token.txt` on the boot partition. It stores the
   token's SHA-256 in `/perm`. Pairing needs someone who sees a console, so nobody else on the
   network can claim the device unless they intercept its traffic. After a wrong code that client
-  waits before its next attempt, up to a minute. A host with many addresses can still slow
-  pairing down; `token.txt` then works regardless. Anyone with access to the card can reset the
+  waits before its next attempt, up to a minute. Clients in one IPv6 /64, and clients
+  beyond the 256 the device tracks, share a wait, so a host on the network can block pairing
+  while it keeps guessing. `token.txt` always works. Anyone with access to the card can reset the
   token with `token.txt`, as they can replace the whole image.
 * The API is plain HTTP. Use it on a trusted network or behind a VPN.
 * Updates are checked against the SHA-256 the client sends and replace the inactive slot only
