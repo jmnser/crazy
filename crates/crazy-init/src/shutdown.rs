@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crazy_core::board::Board;
+use nix::errno::Errno;
 use nix::mount::{MntFlags, umount2};
 use nix::sys::reboot::{RebootMode, reboot};
 use nix::sys::signal::{Signal, kill};
@@ -98,10 +99,18 @@ async fn kill_remaining() {
 fn unmount_disk() {
     nix::unistd::sync();
     for target in ["/perm", "/boot"] {
-        if umount2(target, MntFlags::empty()).is_err() {
-            // Busy file systems are detached, the sync above already flushed them.
-            let _ = umount2(target, MntFlags::MNT_DETACH);
+        match umount2(target, MntFlags::empty()) {
+            // EINVAL: nothing is mounted there.
+            Ok(()) | Err(Errno::EINVAL) => {}
+            Err(e) => {
+                warn!("unmount {target}: {e}, detaching it");
+                // The sync above already flushed it.
+                if let Err(e) = umount2(target, MntFlags::MNT_DETACH) {
+                    warn!("detach {target}: {e}");
+                }
+            }
         }
     }
     nix::unistd::sync();
+    logbuf::flush_console();
 }

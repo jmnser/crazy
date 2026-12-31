@@ -45,7 +45,8 @@ the card and that `config.txt` names `os_prefix=a/`.
 
 All boot output and service logs go to the UART on GPIO 14 and 15 at 115200 baud. Connect a
 3.3 V USB serial adapter and run `picocom -b 115200 /dev/ttyUSB0`. On a Pi 3 this is the mini
-UART, which `enable_uart=1` (set by crazyOS) keeps at a stable baud rate. For the full PL011
+UART, whose baud rate follows the core clock. crazyOS sets `enable_uart=1` and pins the clock
+with `core_freq=250`, so the console stays readable while the CPU is busy. For the full PL011
 UART, add `dtoverlay=disable-bt` to `kernel.config_txt`, which turns off Bluetooth.
 
 ## Pi 3 and Zero 2 W

@@ -12,12 +12,19 @@ use crate::state::State;
 /// Seconds between the NTP epoch (1900) and the Unix epoch (1970).
 const NTP_UNIX_OFFSET: u64 = 2_208_988_800;
 
-/// Sets the clock from `servers` and re-syncs every hour. Never returns.
+/// Seconds between syncs.
+const SYNC_INTERVAL_SECS: u64 = 3600;
+/// Longest wait between retries after failed rounds.
+const MAX_RETRY_SECS: u64 = 600;
+
+/// Sets the clock from `servers` and re-syncs every hour. Failed rounds are retried after 30 s,
+/// doubling up to 10 minutes, so an offline network does not flood the log. Never returns.
 pub(crate) async fn run(servers: Vec<String>, state: Arc<State>) {
     if servers.is_empty() {
         return;
     }
     state.wait_for_network().await;
+    let mut retry = 30;
     loop {
         let mut synced = false;
         for server in &servers {
@@ -31,7 +38,14 @@ pub(crate) async fn run(servers: Vec<String>, state: Arc<State>) {
                 Err(e) => warn!("NTP {server}: {e}"),
             }
         }
-        sleep(Duration::from_secs(if synced { 3600 } else { 30 })).await;
+        if synced {
+            retry = 30;
+            sleep(Duration::from_secs(SYNC_INTERVAL_SECS)).await;
+        } else {
+            warn!("no NTP server answered, retrying in {retry} s");
+            sleep(Duration::from_secs(retry)).await;
+            retry = (retry * 2).min(MAX_RETRY_SECS);
+        }
     }
 }
 

@@ -16,6 +16,8 @@ rm -f "$out"/*.img.xz
 RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")
 : "${RUSTUP_TOOLCHAIN:?no channel in rust-toolchain.toml}"
 export RUSTUP_TOOLCHAIN
+# Init then logs the release version, as the CLI does.
+export CRAZY_VERSION=$version
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}
 rustup target add aarch64-unknown-linux-musl >/dev/null
 release=$("$repo/scripts/pi-firmware.sh" "$work/firmware")

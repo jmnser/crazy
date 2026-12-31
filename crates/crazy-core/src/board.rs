@@ -68,6 +68,17 @@ impl Board {
         }
     }
 
+    /// Firmware `config.txt` lines every image for this board gets.
+    #[must_use]
+    pub const fn config_txt(self) -> &'static str {
+        match self {
+            // `serial0` is the mini UART, whose baud rate follows the core clock. Without a
+            // fixed clock, the console is garbled whenever the CPU is busy.
+            Self::Pi3 => "core_freq=250\n",
+            Self::Pi4 | Self::Pi5 | Self::QemuX86_64 | Self::QemuAarch64 => "",
+        }
+    }
+
     /// The canonical name used in `crazy.toml`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

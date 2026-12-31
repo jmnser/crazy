@@ -105,14 +105,18 @@ fn cross_origin(headers: &HeaderMap) -> bool {
     }
 }
 
-/// Extracts the token from a Bearer or Basic `Authorization` header.
+/// Extracts the token from a Bearer or Basic `Authorization` header. The scheme name is
+/// case-insensitive (RFC 9110).
 fn token_from_header(value: &str) -> Option<String> {
-    if let Some(token) = value.strip_prefix("Bearer ") {
-        return Some(token.trim().to_owned());
+    let (scheme, credentials) = value.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        return Some(credentials.trim().to_owned());
     }
-    let encoded = value.strip_prefix("Basic ")?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
     let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
+        .decode(credentials.trim())
         .ok()?;
     let text = String::from_utf8(decoded).ok()?;
     text.split_once(':')
@@ -420,6 +424,14 @@ mod tests {
         // An image built without a token and not yet given one accepts nothing.
         assert!(!token_matches("", ""));
         assert_eq!(token_from_header("Digest x"), None);
+        assert_eq!(
+            token_from_header("bearer s3cret").as_deref(),
+            Some("s3cret")
+        );
+        assert_eq!(
+            token_from_header(&format!("BASIC {basic}")).as_deref(),
+            Some("s3cret")
+        );
     }
 
     #[test]

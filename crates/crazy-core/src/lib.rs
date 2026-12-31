@@ -10,6 +10,18 @@ pub mod caps;
 pub mod config;
 pub mod modules;
 
+/// The version of a release build. The release sets `CRAZY_VERSION`, snapshots leave it empty.
+pub const RELEASE: Option<&str> = match option_env!("CRAZY_VERSION") {
+    Some(version) if !version.is_empty() => Some(version),
+    _ => None,
+};
+
+/// The release version, or the crate version outside a release.
+pub const VERSION: &str = match RELEASE {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Kernel command line key that names the slot a kernel was booted from.
 pub const CMDLINE_SLOT: &str = "crazy.slot";
 /// Kernel command line key holding the MBR disk signature (8 hex digits) of the boot disk.

@@ -43,7 +43,7 @@ pub(crate) fn build_slot(config: &Config, bins: &Binaries, info: &BuildInfo) -> 
     slot.add(boot::CMDLINE_FILE, cmdline(config, Slot::A, None).into());
     slot.add(
         boot::CONFIG_TXT,
-        boot::render_config_txt(Slot::A, &config.kernel.config_txt).into(),
+        boot::render_config_txt(config.board, Slot::A, &config.kernel.config_txt).into(),
     );
     for (rel, path) in firmware(config)?.slot {
         slot.add(rel, Source::Path(path));
@@ -275,7 +275,7 @@ pub(crate) fn write_image(
         };
         files.push((format!("{}/{rel}", Slot::A), source));
     }
-    let config_txt = boot::render_config_txt(Slot::A, &config.kernel.config_txt);
+    let config_txt = boot::render_config_txt(config.board, Slot::A, &config.kernel.config_txt);
     files.push((boot::CONFIG_TXT.to_owned(), config_txt.into()));
     files.push((
         boot::STATE_FILE.to_owned(),

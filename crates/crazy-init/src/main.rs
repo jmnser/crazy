@@ -44,7 +44,7 @@ fn main() {
         std::process::exit(1);
     }
     system::mount_api_filesystems();
-    info!("crazyOS init {}", env!("CARGO_PKG_VERSION"));
+    info!("crazyOS init {}", crazy_core::VERSION);
 
     let mut config = match std::fs::read_to_string(crazy_core::RUNTIME_CONFIG_PATH)
         .map_err(|e| e.to_string())
