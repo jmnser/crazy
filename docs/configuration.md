@@ -65,7 +65,8 @@ invalid keys, two keys for the same parameter, and empty values or values with c
 characters. Keys of interfaces that appear later, such as `net.ipv4.conf.wlan0.*`, fail with a
 warning.
 
-The access token lives in `.crazy/token`. `CRAZY_TOKEN` overrides it.
+The access token lives in `.crazy/token`. `CRAZY_TOKEN` overrides it. With `--address` and
+`CRAZY_TOKEN`, `crazy status`, `logs` and `reboot` need no `crazy.toml`.
 
 The Wi-Fi passphrase lives in `.crazy/wifi-passphrase`, and `CRAZY_WIFI_PASSPHRASE` overrides
 it. A 64-digit hex key works instead of a passphrase. The image stores only the key derived
