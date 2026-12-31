@@ -44,6 +44,10 @@ Then `crazy status -a <address>` lists the services. If the kernel log never app
 firmware did not start the kernel: check that `a/kernel.img` and `a/bcm2710-rpi-3-b.dtb` are on
 the card and that `config.txt` names `os_prefix=a/`.
 
+`FAT-fs (mmcblk0p1): Volume was not properly unmounted` on every boot means that an unclean
+stop, such as a power cut, once left the boot partition dirty. Linux never clears that flag
+itself. Check and clear it on another computer with `sudo fsck.fat -a /dev/sdX1`.
+
 ## Serial console
 
 All boot output and service logs go to the UART on GPIO 14 and 15 at 115200 baud. Connect a

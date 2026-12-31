@@ -118,6 +118,11 @@ wait "$loop_pid"
 loop_pid=
 read -r start size < <(part 0)
 dd if="$sd" of="$work/boot.part" bs=512 skip="$start" count="$size" status=none
+# Linux keeps a FAT volume dirty forever once one boot found it dirty, so every shutdown must
+# unmount /boot cleanly. grep exits 1 only when it checked every log and found nothing.
+rc=0
+grep -l 'Volume was not properly unmounted' "$work"/console-*.log >&2 || rc=$?
+if [[ $rc -ne 1 ]]; then echo "a boot found the boot partition dirty, or no console log" >&2; exit 1; fi
 fsck.fat -n "$work/boot.part"
 if mdir -i "$work/boot.part" ::/token.txt >/dev/null 2>&1; then echo "token.txt was not removed"; exit 1; fi
 read -r start size < <(part 1)
