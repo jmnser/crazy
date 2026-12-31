@@ -29,8 +29,13 @@ use sha2::{Digest, Sha256};
 use crate::config::Config;
 use crate::remote::Device;
 
-/// The release version that the release build sets, otherwise the crate version.
-pub(crate) const VERSION: &str = match option_env!("CRAZY_VERSION") {
+/// The version of a release build. The release sets `CRAZY_VERSION`, snapshots leave it empty.
+pub(crate) const RELEASE: Option<&str> = match option_env!("CRAZY_VERSION") {
+    Some(version) if !version.is_empty() => Some(version),
+    _ => None,
+};
+
+const VERSION: &str = match RELEASE {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };

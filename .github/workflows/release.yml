@@ -1,44 +1,73 @@
 name: Release
 
 # Every push to main tags the version svu derives from the conventional commits since the
-# last tag (kept in 0.x by .svu.yml) and publishes the static CLI binaries for it.
+# last tag (kept in 0.x by .svu.yml) and publishes the static CLI binaries for it. Main only
+# takes pull requests that passed CI, so this does not wait for CI again.
 on:
   push:
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  version:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.svu.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
           cache: false
-      - name: Tag next version
-        id: tag
+      # The tag to release: the next version, or the current one if it tags this commit,
+      # so a rerun publishes a release that failed after its tag was pushed.
+      - id: svu
         run: |
-          svu="go run github.com/caarlos0/svu/v3@v3.4.4"
+          go install github.com/caarlos0/svu/v3@v3.4.4
+          svu=$(go env GOPATH)/bin/svu
+          current=$($svu current)
           next=$($svu next)
-          [ "$next" = "$($svu current)" ] && exit 0
-          git tag "$next"
-          git push origin "$next"
-          echo "next=$next" >> "$GITHUB_OUTPUT"
-      - if: steps.tag.outputs.next
+          if [ "$next" != "$current" ]; then
+            echo "tag=$next" >> "$GITHUB_OUTPUT"
+          elif git describe --exact-match --tags HEAD >/dev/null 2>&1; then
+            echo "tag=$current" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: version
+    if: needs.version.outputs.tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: tag
+        run: |
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag "$TAG"
+            git push origin "$TAG"
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 || echo "publish=true" >> "$GITHUB_OUTPUT"
+      - if: steps.tag.outputs.publish
         run: rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-      - if: steps.tag.outputs.next
+      - if: steps.tag.outputs.publish
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.6
           args: release --clean
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}

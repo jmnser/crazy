@@ -21,17 +21,7 @@ pub(crate) struct Binaries {
 pub(crate) fn build_all(config: &Config) -> Result<Binaries> {
     let target = config.board.target();
     let target_dir = config.state_dir().join("target");
-    let mut init_source = config.init.clone();
-    if init_source.path.is_none() && init_source.git.is_none() && init_source.binary.is_none() {
-        init_source.git = Some(DEFAULT_INIT_GIT.to_owned());
-        // A released CLI builds the init of its own release.
-        if init_source.rev.is_none() && option_env!("CRAZY_VERSION").is_some() {
-            init_source.rev = Some(format!("v{}", crate::VERSION));
-        }
-    }
-    if init_source.package.is_none() {
-        init_source.package = Some("crazy-init".to_owned());
-    }
+    let init_source = init_source(&config.init, crate::RELEASE);
     out!("building crazy-init for {target}");
     let init = build(config, &init_source, "crazy-init", "init", &target_dir)?;
     let mut services = Vec::new();
@@ -47,6 +37,20 @@ pub(crate) fn build_all(config: &Config) -> Result<Binaries> {
         services.push((service.name.clone(), bin));
     }
     Ok(Binaries { init, services })
+}
+
+/// Completes the `[init]` source: without one, init comes from this repository, at the release
+/// tag when the CLI is a release build.
+fn init_source(init: &Source, release: Option<&str>) -> Source {
+    let mut source = init.clone();
+    if source.path.is_none() && source.git.is_none() && source.binary.is_none() {
+        source.git = Some(DEFAULT_INIT_GIT.to_owned());
+        source.rev = source.rev.or_else(|| release.map(|v| format!("v{v}")));
+    }
+    source
+        .package
+        .get_or_insert_with(|| "crazy-init".to_owned());
+    source
 }
 
 fn build(
@@ -135,4 +139,33 @@ fn check_target_installed(dir: &Path, target: &str) -> Result<()> {
         bail!("Rust target {target} is not installed, run: rustup target add {target}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_init_follows_the_release() {
+        let release = init_source(&Source::default(), Some("0.2.0"));
+        assert_eq!(release.git.as_deref(), Some(DEFAULT_INIT_GIT));
+        assert_eq!(release.rev.as_deref(), Some("v0.2.0"));
+        assert_eq!(release.package.as_deref(), Some("crazy-init"));
+        assert_eq!(init_source(&Source::default(), None).rev, None);
+
+        let pinned = Source {
+            rev: Some("main".to_owned()),
+            ..Source::default()
+        };
+        assert_eq!(
+            init_source(&pinned, Some("0.2.0")).rev.as_deref(),
+            Some("main")
+        );
+        let local = Source {
+            path: Some("init".into()),
+            ..Source::default()
+        };
+        let local = init_source(&local, Some("0.2.0"));
+        assert_eq!((local.git, local.rev), (None, None));
+    }
 }

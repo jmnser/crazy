@@ -18,7 +18,7 @@ builds:
       - x86_64-unknown-linux-musl
       - aarch64-unknown-linux-musl
     env:
-      - CRAZY_VERSION={{ .Version }}
+      - CRAZY_VERSION={{ if not .IsSnapshot }}{{ .Version }}{{ end }}
       - SOURCE_DATE_EPOCH={{ .CommitTimestamp }}
 
 archives:
