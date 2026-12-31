@@ -55,8 +55,8 @@ All boot output and service logs go to the UART on GPIO 14 and 15 at 115200 baud
 UART, whose baud rate follows the core clock. crazyOS sets `enable_uart=1` and pins the clock
 with `core_freq=250`, so the console stays readable while the CPU is busy. Pi 4 images keep the
 firmware's clock settings, since `core_freq=250` would halve the Pi 4 core clock. If a Pi 4
-console is garbled under load, add `core_freq_min=500` to `kernel.config_txt`, which holds the
-core clock at its default. For the full PL011 UART, add `dtoverlay=disable-bt` to
+console is garbled under load, add `core_freq_min=500` to `kernel.config_txt`, which keeps the
+core clock at its default, or `core_freq_fixed=1`. For the full PL011 UART, add `dtoverlay=disable-bt` to
 `kernel.config_txt`, which turns off Bluetooth.
 
 ## Pi 3 and Zero 2 W

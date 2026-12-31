@@ -96,6 +96,8 @@ fn build(
     }
 
     let mut cmd = Command::new("cargo");
+    // The cache directory of a git source and the commit it holds, pruned after a good build.
+    let mut git_cache = None;
     let output = if let Some(path) = &source.path {
         let dir = config.resolve(path);
         check_target_installed(&dir, target)?;
@@ -117,10 +119,10 @@ fn build(
         // Each commit gets its own, and only the newest is kept.
         if let Some(commit) = resolve_commit(git, source.rev.as_deref()) {
             let cache = config.state_dir().join("git-target").join(label);
-            remove_other_entries(&cache, &commit);
             cmd.args(["--rev", &commit])
                 .arg("--target-dir")
                 .arg(cache.join(&commit));
+            git_cache = Some((cache, commit));
         } else if let Some(rev) = &source.rev {
             cmd.args(["--rev", rev]);
         }
@@ -149,6 +151,9 @@ fn build(
     if !output.is_file() {
         bail!("{label}: cargo did not produce {}", output.display());
     }
+    if let Some((cache, commit)) = git_cache {
+        remove_other_entries(&cache, &commit);
+    }
     Ok(output)
 }
 
@@ -158,18 +163,28 @@ fn remove_other_entries(dir: &Path, keep: &str) {
         return;
     };
     for entry in entries.flatten().filter(|e| e.file_name() != keep) {
-        let _ = std::fs::remove_dir_all(entry.path());
+        if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+            out!("warning: remove {}: {e}", entry.path().display());
+        }
     }
 }
 
 /// Resolves `rev`, or the default branch without one, to a commit of the repository at `git`.
-/// Returns `None` if `git ls-remote` fails or no branch or tag matches.
+/// Returns `None` if `git ls-remote` fails or no branch or tag matches. Git never prompts for
+/// credentials here: cargo reports those problems itself.
 fn resolve_commit(git: &str, rev: Option<&str>) -> Option<String> {
     if let Some(rev) = rev.filter(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Some(rev.to_owned());
     }
+    let patterns = match rev {
+        None => vec!["HEAD".to_owned()],
+        Some(rev) => vec![format!("refs/tags/{rev}*"), format!("refs/heads/{rev}")],
+    };
     let output = Command::new("git")
         .args(["ls-remote", "--", git])
+        .args(&patterns)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
         .ok()
@@ -277,6 +292,30 @@ mod tests {
         assert_eq!(commit(Some("1234abc")), None);
         let sha = "5555555555555555555555555555555555555555";
         assert_eq!(resolve_commit("unused", Some(sha)).as_deref(), Some(sha));
+    }
+
+    #[test]
+    fn resolves_refs_of_a_local_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["tag", "-a", "-m", "v1", "v1"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let url = format!("file://{}", dir.path().display());
+        assert_eq!(resolve_commit(&url, None), Some(commit.clone()));
+        assert_eq!(resolve_commit(&url, Some("v1")), Some(commit.clone()));
+        assert_eq!(resolve_commit(&url, Some("main")), Some(commit));
+        assert_eq!(resolve_commit(&url, Some("nope")), None);
     }
 
     #[test]
