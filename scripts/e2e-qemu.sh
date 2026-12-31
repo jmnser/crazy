@@ -54,6 +54,8 @@ done
 wrong=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
     -d '{"code":"AAAA-AAAA","token_sha256":"'"$(printf '0%.0s' {1..64})"'"}' "http://localhost:$port/api/pair")
 [[ $wrong == 403 ]] || { echo "a wrong pairing code got HTTP $wrong"; exit 1; }
+# After a wrong code the device takes no attempt for a second.
+sleep 2
 "$crazy" pair -a "localhost:$port" "$code"
 
 for _ in $(seq 120); do

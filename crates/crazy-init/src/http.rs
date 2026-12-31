@@ -66,7 +66,7 @@ fn router(state: AppState) -> Router {
         .route("/api/poweroff", post(poweroff))
         .route("/metrics", get(metrics))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
-        .route("/api/pair", post(pair))
+        .route("/api/pair", post(pair).layer(DefaultBodyLimit::max(256)))
         .with_state(state)
 }
 
@@ -115,10 +115,13 @@ async fn pair(
         )
             .into_response(),
         Err(PairError::WrongCode) => {
-            // Slows down guessing on top of the code change after a few wrong attempts.
-            tokio::time::sleep(Duration::from_secs(1)).await;
             (StatusCode::FORBIDDEN, "wrong pairing code\n").into_response()
         }
+        Err(PairError::TooSoon) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "wait after a wrong pairing code, at most a minute\n",
+        )
+            .into_response(),
     }
 }
 

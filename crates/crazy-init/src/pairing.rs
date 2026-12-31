@@ -2,8 +2,9 @@
 //! and `crazy pair` sends the code with the SHA-256 of a new token. Only someone who can see a
 //! console can set the token, and the token itself does not cross the network.
 
+use std::io::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
@@ -12,8 +13,9 @@ use crate::state::{State, lock};
 /// Code characters, without the easily confused 0, O, 1 and I. Eight of them give 40 bits.
 const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 8;
-/// Wrong codes after which a new code replaces the current one.
-const MAX_FAILURES: u32 = 3;
+/// Longest wait between attempts after wrong codes. The wait doubles from one second, so
+/// guessing 40 bits takes far longer than any device stays unpaired.
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// How often the code is printed again, for consoles attached after boot.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(60);
 
@@ -23,15 +25,19 @@ pub(crate) enum PairError {
     /// The device already has a token.
     Paired,
     WrongCode,
+    /// An attempt came before the wait after a wrong code ended.
+    TooSoon,
     /// `token_sha256` is not 64 hex digits.
     BadHash,
 }
 
-/// The current pairing code and the wrong attempts against it.
+/// The pairing code of this boot and the wrong attempts against it. The code never changes,
+/// so nobody can make the one on the console stale.
 #[derive(Debug)]
 pub(crate) struct Code {
-    code: String,
+    value: String,
     failures: u32,
+    next_attempt: Instant,
 }
 
 impl Code {
@@ -47,12 +53,16 @@ impl Code {
             .iter()
             .map(|b| char::from(ALPHABET[usize::from(b % 32)]))
             .collect();
-        Some(Self { code, failures: 0 })
+        Some(Self {
+            value: code,
+            failures: 0,
+            next_attempt: Instant::now(),
+        })
     }
 
     /// The code as printed, such as `K7QM-3XPA`.
     fn display(&self) -> String {
-        format!("{}-{}", &self.code[..4], &self.code[4..])
+        format!("{}-{}", &self.value[..4], &self.value[4..])
     }
 
     /// Compares in constant time, ignoring case, dashes and spaces.
@@ -62,10 +72,10 @@ impl Code {
             .filter(|b| !matches!(b, b'-' | b' '))
             .map(|b| b.to_ascii_uppercase())
             .collect();
-        given.len() == self.code.len()
+        given.len() == self.value.len()
             && given
                 .iter()
-                .zip(self.code.bytes())
+                .zip(self.value.bytes())
                 .fold(0u8, |acc, (a, b)| acc | (a ^ b))
                 == 0
     }
@@ -84,17 +94,14 @@ pub(crate) fn pair(state: &State, code: &str, token_sha256: &str) -> Result<(), 
     let Some(current) = pairing.as_mut() else {
         return Err(PairError::WrongCode);
     };
+    let now = Instant::now();
+    if now < current.next_attempt {
+        return Err(PairError::TooSoon);
+    }
     if !current.matches(code) {
-        current.failures += 1;
-        if current.failures >= MAX_FAILURES {
-            *pairing = Code::new();
-            if let Some(new) = pairing.as_ref() {
-                warn!(
-                    "{MAX_FAILURES} wrong pairing codes, the new code is {}",
-                    new.display()
-                );
-            }
-        }
+        current.failures = current.failures.saturating_add(1);
+        let backoff = Duration::from_secs(1 << (current.failures - 1).min(6)).min(MAX_BACKOFF);
+        current.next_attempt = now + backoff;
         return Err(PairError::WrongCode);
     }
     let hash = token_sha256.to_ascii_lowercase();
@@ -110,18 +117,27 @@ pub(crate) fn pair(state: &State, code: &str, token_sha256: &str) -> Result<(), 
     Ok(())
 }
 
-/// Prints the pairing code with the command that uses it until the device is paired.
+/// Prints the pairing code with the command that uses it until the device is paired. Init logs
+/// to the last `console=` only, so the line also goes to the screen.
 pub(crate) async fn announce(state: Arc<State>) {
     loop {
         let Some(code) = lock(&state.pairing).as_ref().map(Code::display) else {
             return;
         };
-        let address = state
+        let mut address = state
             .addresses()
             .first()
             .and_then(|a| a.split('/').next().map(str::to_owned))
             .unwrap_or_else(|| state.hostname.clone());
-        info!("pairing code {code}, pair with: crazy pair -a {address} {code}");
+        let port = state.config.http.listen.port();
+        if port != 80 {
+            address = format!("{address}:{port}");
+        }
+        let line = format!("pairing code {code}, pair with: crazy pair -a {address} {code}");
+        info!("{line}");
+        if let Ok(mut screen) = std::fs::OpenOptions::new().write(true).open("/dev/tty1") {
+            let _ = writeln!(screen, "{line}");
+        }
         tokio::time::sleep(ANNOUNCE_EVERY).await;
     }
 }
@@ -133,12 +149,12 @@ mod tests {
     #[test]
     fn codes_are_random_and_forgiving_to_type() {
         let code = Code::new().unwrap();
-        assert_eq!(code.code.len(), CODE_LEN);
-        assert!(code.code.bytes().all(|b| ALPHABET.contains(&b)));
-        assert_ne!(code.code, Code::new().unwrap().code);
+        assert_eq!(code.value.len(), CODE_LEN);
+        assert!(code.value.bytes().all(|b| ALPHABET.contains(&b)));
+        assert_ne!(code.value, Code::new().unwrap().value);
         assert!(code.matches(&code.display().to_ascii_lowercase()));
-        assert!(code.matches(&code.code));
-        assert!(!code.matches(&code.code[1..]));
+        assert!(code.matches(&code.value));
+        assert!(!code.matches(&code.value[1..]));
         assert!(!code.matches(""));
     }
 
@@ -163,15 +179,16 @@ mod tests {
             Some(store.clone()),
         );
         let hash = "ab".repeat(32);
-        let code = || lock(&state.pairing).as_ref().unwrap().code.clone();
+        let code = || lock(&state.pairing).as_ref().unwrap().value.clone();
 
         assert_eq!(pair(&state, &code(), "abc"), Err(PairError::BadHash));
         let first = code();
-        for _ in 0..MAX_FAILURES {
-            assert_eq!(pair(&state, "WRONG-CODE", &hash), Err(PairError::WrongCode));
-        }
-        assert_ne!(code(), first, "a new code replaces one that was guessed at");
-        assert_eq!(pair(&state, &code(), &hash.to_ascii_uppercase()), Ok(()));
+        assert_eq!(pair(&state, "WRONG-CODE", &hash), Err(PairError::WrongCode));
+        // Until the wait ends, even the right code is refused unchecked.
+        assert_eq!(pair(&state, &first, &hash), Err(PairError::TooSoon));
+        assert_eq!(code(), first, "wrong codes do not change the code");
+        lock(&state.pairing).as_mut().unwrap().next_attempt = Instant::now();
+        assert_eq!(pair(&state, &first, &hash.to_ascii_uppercase()), Ok(()));
         assert_eq!(state.token_sha256(), hash);
         assert_eq!(std::fs::read_to_string(&store).unwrap(), hash);
         assert_eq!(pair(&state, &first, &hash), Err(PairError::Paired));

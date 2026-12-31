@@ -232,11 +232,14 @@ pub(crate) fn provisioned_token(boot: &Path, perm: Option<&Path>) -> Option<Stri
         }
         return Some(hash);
     }
-    let hash = perm.and_then(|p| fs::read_to_string(p.join(TOKEN_STORE)).ok());
+    let hash = perm
+        .and_then(|p| fs::read_to_string(p.join(TOKEN_STORE)).ok())
+        .map(|h| h.trim().to_owned())
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
     if hash.is_none() {
         warn!("no access token, the API stays locked until pairing or {TOKEN_FILE}");
     }
-    hash.map(|h| h.trim().to_owned())
+    hash
 }
 
 /// Erases a [`TOKEN_FILE`] that an image with its own token ignores.
