@@ -73,9 +73,12 @@ fn main() {
         None => (false, false),
     };
     let boot = update::on_boot(config.board, &cmdline, boot_mounted, signature);
+    let boot_dir = Path::new("/boot");
     if config.http.token_sha256.is_empty() {
-        config.http.token_sha256 =
-            system::provisioned_token(Path::new("/boot"), Path::new("/perm")).unwrap_or_default();
+        let perm = perm_mounted.then_some(Path::new("/perm"));
+        config.http.token_sha256 = system::provisioned_token(boot_dir, perm).unwrap_or_default();
+    } else {
+        system::discard_token_file(boot_dir);
     }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()

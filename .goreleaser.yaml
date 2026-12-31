@@ -20,7 +20,7 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files: [README.md, LICENSE-*]
 
-# scripts/release-image.sh writes the Raspberry Pi image and its notes to images/ first.
+# scripts/release-image.sh writes the Raspberry Pi image to images/ first.
 checksum:
   name_template: checksums.txt
   algorithm: sha256
@@ -64,5 +64,4 @@ release:
   prerelease: auto
   extra_files:
     - glob: ./images/*.img.xz
-  footer: '{{ mustReadFile "images/notes.md" }}'
   name_template: "v{{ .Version }}"

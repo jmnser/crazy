@@ -8,11 +8,15 @@ runs the `hello` example service. It has no access token, so you add your own.
 1. Write `crazyos_<version>_pi3b.img.xz` to the SD card with Raspberry Pi Imager ("Use custom"),
    or: `xz -dc crazyos_*_pi3b.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync`.
 2. Create an appliance, whose token the card gets: `crazy new kitchen --board pi3 && cd kitchen`.
-3. Mount the card's `CRAZYBOOT` partition and write the token to it:
+3. Mount the card's `CRAZYBOOT` partition, write the token to it and eject the card:
    `crazy token > /media/$USER/CRAZYBOOT/token.txt`.
-4. Boot the Pi with Ethernet connected. It stores the token's hash and deletes `token.txt`.
-5. Check it with `crazy status -a crazyos`, then replace the example with your appliance:
-   `crazy update -a crazyos`.
+4. Boot the Pi with Ethernet connected. It stores the token's hash and erases `token.txt`.
+5. Check it with `crazy status -a crazyos`.
+6. Get the firmware and a kernel as in [kernel.md](kernel.md), then replace the example with
+   your appliance: `crazy update -a crazyos`.
+
+To reset a forgotten token, write a new `token.txt` the same way. Only images built without a
+token read it; an image from `crazy build` erases it unread.
 
 ## First install
 

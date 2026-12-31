@@ -315,6 +315,11 @@ fn build_info(config: &Config, with_token: bool) -> Result<assemble::BuildInfo> 
 }
 
 fn build(config: &Config, output: &Path, with_token: bool) -> Result<()> {
+    if !with_token && !config.image.persistent {
+        bail!(
+            "--no-token needs the persistent partition, which keeps the token the device is given"
+        );
+    }
     let info = build_info(config, with_token)?;
     let bins = compile::build_all(config)?;
     let slot = assemble::build_slot(config, &bins, &info)?;
