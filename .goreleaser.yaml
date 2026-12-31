@@ -1,22 +1,16 @@
-# Builds the static `crazy` CLI with plain Cargo, which links musl targets with rust-lld
-# (.cargo/config.toml), so no Zig or C cross toolchain is needed.
+# Release config from the Rust template, with a build of the static `crazy` CLI. Plain Cargo
+# links the musl targets with rust-lld (.cargo/config.toml), so no Zig or C toolchain is needed.
 version: 2
 
 project_name: crazy
 
 builds:
-  - id: crazy
-    builder: rust
+  - builder: rust
     tool: cargo
     command: build
     binary: crazy
-    flags:
-      - --release
-      - --locked
-      - --package=crazy-cli
-    targets:
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-musl
+    flags: [--release, --locked, --package=crazy-cli]
+    targets: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
     env:
       - CRAZY_VERSION={{ if not .IsSnapshot }}{{ .Version }}{{ end }}
       - SOURCE_DATE_EPOCH={{ .CommitTimestamp }}
@@ -24,9 +18,7 @@ builds:
 archives:
   - formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files:
-      - README.md
-      - LICENSE-*
+    files: [README.md, LICENSE-*]
 
 checksum:
   name_template: checksums.txt

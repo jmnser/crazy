@@ -1,7 +1,7 @@
 name: Release
 
 # Every push to main tags the version svu derives from the conventional commits since the
-# last tag (kept in 0.x by .svu.yml) and publishes the static CLI binaries for it. Main only
+# last tag (kept in 0.x by .svu.yml) and publishes its GitHub release. Main only
 # takes pull requests that passed CI, so this does not wait for CI again.
 on:
   push:
@@ -62,8 +62,6 @@ jobs:
             git push origin "$TAG"
           fi
           gh release view "$TAG" >/dev/null 2>&1 || echo "publish=true" >> "$GITHUB_OUTPUT"
-      - if: steps.tag.outputs.publish
-        run: rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
       - if: steps.tag.outputs.publish
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
