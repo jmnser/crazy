@@ -29,8 +29,14 @@ use sha2::{Digest, Sha256};
 use crate::config::Config;
 use crate::remote::Device;
 
+/// The release version that the release build sets, otherwise the crate version.
+pub(crate) const VERSION: &str = match option_env!("CRAZY_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
-#[command(version, about = "Build, run, flash and update crazyOS appliances")]
+#[command(version = VERSION, about = "Build, run, flash and update crazyOS appliances")]
 struct Cli {
     #[command(subcommand)]
     command: Cmd,

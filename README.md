@@ -49,12 +49,15 @@ flowchart LR
 
 ## Quick start
 
-Install the tool and the musl targets:
+Install the musl targets and the tool, either a static binary from the
+[latest release](https://github.com/jmnser/crazy/releases/latest) or from source:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 cargo install --locked --git https://github.com/jmnser/crazy crazy-cli
 ```
+
+A released binary builds the init of its own release tag. A build from source uses `main`.
 
 Create an appliance, then build and boot it in QEMU:
 

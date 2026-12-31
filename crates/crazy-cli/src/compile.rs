@@ -24,6 +24,10 @@ pub(crate) fn build_all(config: &Config) -> Result<Binaries> {
     let mut init_source = config.init.clone();
     if init_source.path.is_none() && init_source.git.is_none() && init_source.binary.is_none() {
         init_source.git = Some(DEFAULT_INIT_GIT.to_owned());
+        // A released CLI builds the init of its own release.
+        if init_source.rev.is_none() && option_env!("CRAZY_VERSION").is_some() {
+            init_source.rev = Some(format!("v{}", crate::VERSION));
+        }
     }
     if init_source.package.is_none() {
         init_source.package = Some("crazy-init".to_owned());

@@ -1,0 +1,65 @@
+# Builds the static `crazy` CLI with plain Cargo, which links musl targets with rust-lld
+# (.cargo/config.toml), so no Zig or C cross toolchain is needed.
+version: 2
+
+project_name: crazy
+
+builds:
+  - id: crazy
+    builder: rust
+    tool: cargo
+    command: build
+    binary: crazy
+    flags:
+      - --release
+      - --locked
+      - --package=crazy-cli
+    targets:
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+    env:
+      - CRAZY_VERSION={{ .Version }}
+      - SOURCE_DATE_EPOCH={{ .CommitTimestamp }}
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE-*
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot-{{ .ShortCommit }}"
+
+changelog:
+  sort: asc
+  use: git
+  filters:
+    exclude:
+      - "^(build|chore|ci|style|test)(\\(.+\\))?!?:"
+  groups:
+    - title: Features
+      regexp: '^feat(\(.+\))?!?:'
+      order: 0
+    - title: Bug fixes
+      regexp: '^fix(\(.+\))?!?:'
+      order: 1
+    - title: Performance
+      regexp: '^perf(\(.+\))?!?:'
+      order: 2
+    - title: Refactors
+      regexp: '^refactor(\(.+\))?!?:'
+      order: 3
+    - title: Documentation
+      regexp: '^docs(\(.+\))?!?:'
+      order: 4
+    - title: Others
+      order: 999
+
+release:
+  prerelease: auto
+  name_template: "v{{ .Version }}"
