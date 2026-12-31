@@ -22,11 +22,11 @@ pub(crate) fn build_all(config: &Config) -> Result<Binaries> {
     let target = config.board.target();
     let target_dir = config.state_dir().join("target");
     let init_source = init_source(&config.init, crazy_core::RELEASE);
-    // Init built from the release tag reports the release version, not the crate version.
-    let init_version = crazy_core::RELEASE.filter(|v| {
-        init_source.git.as_deref() == Some(DEFAULT_INIT_GIT)
-            && init_source.rev.as_deref() == Some(format!("v{v}").as_str())
-    });
+    let init_version = if init_source.path.is_some() {
+        std::env::var("CRAZY_VERSION").ok()
+    } else {
+        init_version(&init_source, crazy_core::RELEASE).map(str::to_owned)
+    };
     out!("building crazy-init for {target}");
     let init = build(
         config,
@@ -34,7 +34,7 @@ pub(crate) fn build_all(config: &Config) -> Result<Binaries> {
         "crazy-init",
         "init",
         &target_dir,
-        init_version,
+        init_version.as_deref(),
     )?;
     let mut services = Vec::new();
     for service in &config.services {
@@ -66,6 +66,17 @@ fn init_source(init: &Source, release: Option<&str>) -> Source {
     source
 }
 
+/// The release version that init built from `source` reports: the release when `source` is the
+/// default init at the release tag.
+fn init_version<'r>(source: &Source, release: Option<&'r str>) -> Option<&'r str> {
+    release.filter(|v| {
+        source.git.as_deref() == Some(DEFAULT_INIT_GIT)
+            && source.rev.as_deref() == Some(format!("v{v}").as_str())
+    })
+}
+
+/// Builds one binary. `version` becomes `CRAZY_VERSION`, and without one the variable is
+/// removed, so a release version never ends up in a service.
 fn build(
     config: &Config,
     source: &Source,
@@ -117,9 +128,10 @@ fn build(
             cmd.args(["--package", package]);
         }
     }
-    if let Some(version) = version {
-        cmd.env("CRAZY_VERSION", version);
-    }
+    match version {
+        Some(version) => cmd.env("CRAZY_VERSION", version),
+        None => cmd.env_remove("CRAZY_VERSION"),
+    };
     set_linker(&mut cmd, target);
     let status = cmd
         .status()
@@ -184,5 +196,20 @@ mod tests {
         };
         let local = init_source(&local, Some("0.2.0"));
         assert_eq!((local.git, local.rev), (None, None));
+    }
+
+    #[test]
+    fn init_reports_the_release_only_at_its_tag() {
+        let release = init_source(&Source::default(), Some("0.2.0"));
+        assert_eq!(init_version(&release, Some("0.2.0")), Some("0.2.0"));
+        assert_eq!(init_version(&release, None), None);
+        let pinned = init_source(
+            &Source {
+                rev: Some("main".to_owned()),
+                ..Source::default()
+            },
+            Some("0.2.0"),
+        );
+        assert_eq!(init_version(&pinned, Some("0.2.0")), None);
     }
 }
