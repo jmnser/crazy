@@ -162,7 +162,7 @@ pub(crate) fn mount_disk(disk: &BootDisk) -> (bool, bool) {
         Some("vfat"),
         flags,
         // Root only: the initramfs in each slot can hold the Wi-Fi key.
-        Some("flush,fmask=0077,dmask=0077"),
+        Some("flush,fmask=0177,dmask=0077"),
     )
     .inspect_err(|e| warn!("mount {} on /boot: {e}", disk.boot.display()))
     .is_ok();

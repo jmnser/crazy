@@ -85,5 +85,6 @@ WPA3-only and enterprise networks are not supported.
 
 4. Build and flash as above. The console shows `wlan0: joined "home"`, then the DHCP address.
 
-`brcmfmac` loads a vendor module with `modprobe`, which crazyOS does not have, so both are
-listed. Which one a chip needs differs between kernel versions, and the unused one is harmless.
+`brcmfmac` loads a vendor module with `modprobe`, which crazyOS does not have, so both vendor
+modules, `brcmfmac-cyw` and `brcmfmac-wcc`, are listed. Which one a chip needs differs between
+kernel versions, and the unused one is harmless.

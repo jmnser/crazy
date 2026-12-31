@@ -54,8 +54,10 @@ const BSS_STATUS_ASSOCIATED: u32 = 1;
 
 /// How long association and the 4-way handshake may take.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// Minimum time between BSS lookups for EAPOL frames from unknown senders.
-const LOOKUP_INTERVAL: Duration = Duration::from_secs(1);
+/// Minimum time between BSS lookups for EAPOL frames from other senders, before and after the
+/// access point is known.
+const LOOKUP_INTERVAL_UNKNOWN: Duration = Duration::from_millis(100);
+const LOOKUP_INTERVAL_KNOWN: Duration = Duration::from_secs(1);
 /// How long the carrier may be lost before init joins again.
 const CARRIER_GRACE: Duration = Duration::from_secs(5);
 
@@ -120,8 +122,9 @@ fn session(wifi: &Wifi, pmk: [u8; 32], ready: &watch::Sender<bool>) -> Result<()
 
     let mut supplicant = Supplicant::new(pmk, own);
     let mut ap: Option<[u8; 6]> = None;
-    let mut last_lookup = Instant::now();
+    let mut last_lookup: Option<Instant> = None;
     let mut handshake_warned = false;
+    let mut unknown_bss_logged = false;
     let started = Instant::now();
     let mut carrier_lost: Option<Instant> = None;
     let mut buf = vec![0u8; 2048];
@@ -130,8 +133,13 @@ fn session(wifi: &Wifi, pmk: [u8; 32], ready: &watch::Sender<bool>) -> Result<()
             Ok((n, from)) => {
                 // EAPOL frames count only from the associated access point. A new one, after
                 // a roam or a re-association, starts the handshake over.
-                if ap != Some(from) && (ap.is_none() || last_lookup.elapsed() >= LOOKUP_INTERVAL) {
-                    last_lookup = Instant::now();
+                let interval = if ap.is_none() {
+                    LOOKUP_INTERVAL_UNKNOWN
+                } else {
+                    LOOKUP_INTERVAL_KNOWN
+                };
+                if ap != Some(from) && last_lookup.is_none_or(|at| at.elapsed() >= interval) {
+                    last_lookup = Some(Instant::now());
                     match associated_bss(&mut nl, index) {
                         Ok(Some(bssid)) if Some(bssid) != ap => {
                             ap = Some(bssid);
@@ -147,7 +155,12 @@ fn session(wifi: &Wifi, pmk: [u8; 32], ready: &watch::Sender<bool>) -> Result<()
                     }
                 }
                 if ap != Some(from) {
-                    debug!("{iface}: ignoring EAPOL from {from:02x?}");
+                    if ap.is_none() && !unknown_bss_logged {
+                        info!("{iface}: EAPOL from {from:02x?}, but no associated BSS is listed");
+                        unknown_bss_logged = true;
+                    } else {
+                        debug!("{iface}: ignoring EAPOL from {from:02x?}");
+                    }
                     continue;
                 }
                 match supplicant.handle(from, &buf[..n], random_nonce) {
@@ -212,9 +225,10 @@ fn apply_keys(nl: &mut Genl, ifindex: u32, ap: [u8; 6], reply: &Reply) -> Result
                 .bytes(ATTR_MAC, &ap)
                 .bytes(ATTR_STA_FLAGS2, &flags),
         );
-        // FullMAC drivers such as brcmfmac open the port themselves and may reject the request.
+        // FullMAC drivers open the port themselves. They lack the operation, or their firmware
+        // refuses it, which brcmfmac reports as EBADE.
         match result {
-            Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EINVAL)) => {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EBADE)) => {
                 debug!("authorize {ap:02x?}: {e}");
             }
             Err(e) => warn!("authorize {ap:02x?}: {e}"),
@@ -228,13 +242,18 @@ fn apply_keys(nl: &mut Genl, ifindex: u32, ap: [u8; 6], reply: &Reply) -> Result
 /// `Ok(None)` while the interface is not associated.
 fn associated_bss(nl: &mut Genl, ifindex: u32) -> io::Result<Option<[u8; 6]>> {
     let bss_list = nl.dump(CMD_GET_SCAN, &Attrs::default().u32(ATTR_IFINDEX, ifindex))?;
-    Ok(bss_list.iter().find_map(|payload| {
+    Ok(associated_in(&bss_list))
+}
+
+/// Finds the associated BSS in the payloads of a `GET_SCAN` dump.
+fn associated_in(bss_list: &[Vec<u8>]) -> Option<[u8; 6]> {
+    bss_list.iter().find_map(|payload| {
         let (_, bss) = netlink::attrs(payload).find(|(kind, _)| *kind == ATTR_BSS)?;
         let associated = netlink::attrs(bss)
             .any(|(kind, data)| kind == BSS_STATUS && data == BSS_STATUS_ASSOCIATED.to_ne_bytes());
         let bssid = netlink::attrs(bss).find(|(kind, _)| *kind == BSS_BSSID)?.1;
         associated.then(|| bssid.try_into().ok()).flatten()
-    }))
+    })
 }
 
 fn connect_attrs(ifindex: u32, ssid: &str) -> Attrs {
@@ -293,6 +312,30 @@ fn random_nonce() -> Result<[u8; 32], String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bss(bssid: &[u8], status: Option<u32>) -> Vec<u8> {
+        let mut inner = Attrs::default().bytes(BSS_BSSID, bssid);
+        if let Some(status) = status {
+            inner = inner.u32(BSS_STATUS, status);
+        }
+        Attrs::default()
+            .bytes(ATTR_BSS, &inner.into_bytes())
+            .into_bytes()
+    }
+
+    #[test]
+    fn finds_associated_bss() {
+        let other = bss(&[1; 6], None);
+        let authenticated = bss(&[2; 6], Some(0));
+        let short = bss(&[3; 5], Some(BSS_STATUS_ASSOCIATED));
+        let associated = bss(&[4; 6], Some(BSS_STATUS_ASSOCIATED));
+        assert_eq!(
+            associated_in(&[other.clone(), authenticated, short, associated]),
+            Some([4; 6])
+        );
+        assert_eq!(associated_in(&[other]), None);
+        assert_eq!(associated_in(&[]), None);
+    }
 
     /// Joins a real access point. Run as root with `CRAZY_WIFI_TEST_IFACE`, `_SSID` and `_PMK`
     /// set, for example against hostapd on a `mac80211_hwsim` radio. The station stays

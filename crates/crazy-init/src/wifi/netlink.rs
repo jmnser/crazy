@@ -45,6 +45,12 @@ impl Attrs {
     pub(crate) fn flag(self, kind: u16) -> Self {
         self.bytes(kind, &[])
     }
+
+    /// The encoded attributes, for nesting them in another attribute.
+    #[cfg(test)]
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
 }
 
 /// A generic netlink socket bound to one family.
