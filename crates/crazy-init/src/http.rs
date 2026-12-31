@@ -417,6 +417,8 @@ mod tests {
         ));
         assert!(!token_matches("wrong", &hash));
         assert!(!token_matches("s3cret", "not-hex"));
+        // An image built without a token and not yet given one accepts nothing.
+        assert!(!token_matches("", ""));
         assert_eq!(token_from_header("Digest x"), None);
     }
 

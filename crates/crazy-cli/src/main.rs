@@ -84,6 +84,10 @@ enum Cmd {
         /// Output image.
         #[arg(short, long, default_value = "crazy.img")]
         output: PathBuf,
+        /// Leave the access token out. The device then takes it from a `token.txt` on the boot
+        /// partition.
+        #[arg(long)]
+        no_token: bool,
     },
     /// Boot an image of a QEMU board. Reboots and A/B updates work as on hardware.
     Run {
@@ -134,7 +138,8 @@ enum Cmd {
         #[command(flatten)]
         device: DeviceArgs,
     },
-    /// Print the access token, for the status page's password prompt.
+    /// Print the access token, creating it if there is none. The status page asks for it, and
+    /// an image built with `--no-token` reads it from `token.txt` on the boot partition.
     Token {
         #[command(flatten)]
         config: ConfigArg,
@@ -171,7 +176,11 @@ fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-        Cmd::Build { config, output } => build(&Config::load(&config.config)?, &output),
+        Cmd::Build {
+            config,
+            output,
+            no_token,
+        } => build(&Config::load(&config.config)?, &output, !no_token),
         Cmd::Run {
             config,
             image,
@@ -180,7 +189,7 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let config = Config::load(&config.config)?;
             if !image.is_file() {
-                build(&config, &image)?;
+                build(&config, &image, true)?;
             }
             run::run(&run::Vm {
                 board: config.board,
@@ -213,7 +222,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Token { config } => {
-            out!("{}", token(&Config::load(&config.config)?, false)?);
+            out!("{}", token(&Config::load(&config.config)?, true)?);
             Ok(())
         }
     }
@@ -222,7 +231,10 @@ fn run(cli: Cli) -> Result<()> {
 /// Reads the access token, creating it if `create` is set and none exists.
 fn token(config: &Config, create: bool) -> Result<String> {
     if let Ok(token) = std::env::var("CRAZY_TOKEN") {
-        return Ok(token);
+        if token.trim().is_empty() {
+            bail!("CRAZY_TOKEN is empty");
+        }
+        return Ok(token.trim().to_owned());
     }
     let path = config.state_dir().join("token");
     match fs::read_to_string(&path) {
@@ -288,18 +300,27 @@ fn version_from_epoch(epoch: u64) -> String {
     )
 }
 
-fn build_info(config: &Config) -> Result<assemble::BuildInfo> {
-    let token = token(config, true)?;
+fn build_info(config: &Config, with_token: bool) -> Result<assemble::BuildInfo> {
+    let token_sha256 = if with_token {
+        hex::encode(Sha256::digest(token(config, true)?.as_bytes()))
+    } else {
+        String::new()
+    };
     let epoch = build_epoch();
     Ok(assemble::BuildInfo {
         version: version_from_epoch(epoch),
         epoch,
-        token_sha256: hex::encode(Sha256::digest(token.as_bytes())),
+        token_sha256,
     })
 }
 
-fn build(config: &Config, output: &Path) -> Result<()> {
-    let info = build_info(config)?;
+fn build(config: &Config, output: &Path, with_token: bool) -> Result<()> {
+    if !with_token && !config.image.persistent {
+        bail!(
+            "--no-token needs the persistent partition, which keeps the token the device is given"
+        );
+    }
+    let info = build_info(config, with_token)?;
     let bins = compile::build_all(config)?;
     let slot = assemble::build_slot(config, &bins, &info)?;
     let mut sig = [0u8; 4];
@@ -328,7 +349,7 @@ fn update(args: &DeviceArgs, no_reboot: bool) -> Result<()> {
         before.version
     );
 
-    let info = build_info(&config)?;
+    let info = build_info(&config, true)?;
     let bins = compile::build_all(&config)?;
     let slot = assemble::build_slot(&config, &bins, &info)?;
     let archive = config.state_dir().join("update.cpio");

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Boots a pi3 image with the real Raspberry Pi kernel in QEMU's raspi3b machine, pushes a good
-# and a broken update, and checks commit, rollback and both file systems.
+# and a broken update, and checks commit, rollback and both file systems. The image is built
+# without a token, which the device takes from token.txt on the boot partition, as releases do.
 #
 # The loop below stands in for the Pi firmware, which QEMU does not run: it boots the slot that
 # config.txt names. QEMU has no smsc95xx, so the guest uses a USB CDC Ethernet device (usb0).
@@ -21,11 +22,7 @@ cleanup() {
 trap cleanup EXIT
 
 fw=$work/firmware
-git clone -q --depth 1 --branch stable --filter=blob:none --sparse https://github.com/raspberrypi/firmware "$fw"
-release=$(git -C "$fw" ls-tree --name-only HEAD modules/ | grep -- '-v8+$' | head -1 | xargs basename)
-git -C "$fw" sparse-checkout set --no-cone /boot/bootcode.bin /boot/start.elf /boot/fixup.dat \
-    /boot/kernel8.img /boot/bcm2710-rpi-3-b.dtb "/modules/$release/modules.dep" \
-    "/modules/$release/kernel/drivers/net/usb/cdc_ether.ko.xz"
+release=$("$repo/scripts/pi-firmware.sh" "$fw" kernel/drivers/net/usb/cdc_ether.ko.xz)
 
 # QEMU before 11 resets raspi3b as soon as the watchdog is armed instead of counting down.
 watchdog=true
@@ -64,13 +61,15 @@ path = "services/hello"
 args = ["--port", "8081"]
 wait_for_network = true
 EOF
-"$crazy" build
+"$crazy" build --no-token
 
 sd=$work/sd.img
 cp crazy.img "$sd"
 
 part() { sfdisk -J "$sd" | jq -r ".partitiontable.partitions[$1] | \"\(.start) \(.size)\""; }
 read -r boot_start _ < <(part 0)
+"$crazy" token > "$work/token.txt"
+mcopy -i "$sd@@$((boot_start * 512))" "$work/token.txt" ::/token.txt
 firmware_loop() {
     local p="$sd@@$((boot_start * 512))" slot
     for boot in $(seq 10); do
@@ -120,6 +119,7 @@ loop_pid=
 read -r start size < <(part 0)
 dd if="$sd" of="$work/boot.part" bs=512 skip="$start" count="$size" status=none
 fsck.fat -n "$work/boot.part"
+if mdir -i "$work/boot.part" ::/token.txt >/dev/null 2>&1; then echo "token.txt was not removed"; exit 1; fi
 read -r start size < <(part 1)
 dd if="$sd" of="$work/perm.part" bs=512 skip="$start" count="$size" status=none
 e2fsck -n -f "$work/perm.part"

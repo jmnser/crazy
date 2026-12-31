@@ -79,7 +79,8 @@ impl Default for Network {
 pub struct Http {
     /// Address to listen on.
     pub listen: SocketAddr,
-    /// Hex SHA-256 of the access token. The image never contains the token itself.
+    /// Hex SHA-256 of the access token. The image never contains the token itself. Empty in an
+    /// image built without a token, whose device takes the token from the boot partition.
     pub token_sha256: String,
 }
 

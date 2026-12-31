@@ -20,9 +20,12 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files: [README.md, LICENSE-*]
 
+# scripts/release-image.sh writes the Raspberry Pi image to images/ first.
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  extra_files:
+    - glob: ./images/*.img.xz
 
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot-{{ .ShortCommit }}"
@@ -59,4 +62,6 @@ release:
   replace_existing_draft: true
   replace_existing_artifacts: true
   prerelease: auto
+  extra_files:
+    - glob: ./images/*.img.xz
   name_template: "v{{ .Version }}"
