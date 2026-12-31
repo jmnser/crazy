@@ -14,6 +14,7 @@ mod sys;
 mod system;
 mod update;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,7 +45,7 @@ fn main() {
     system::mount_api_filesystems();
     info!("crazyOS init {}", env!("CARGO_PKG_VERSION"));
 
-    let config = match std::fs::read_to_string(crazy_core::RUNTIME_CONFIG_PATH)
+    let mut config = match std::fs::read_to_string(crazy_core::RUNTIME_CONFIG_PATH)
         .map_err(|e| e.to_string())
         .and_then(|text| RuntimeConfig::parse(&text).map_err(|e| e.to_string()))
     {
@@ -72,6 +73,10 @@ fn main() {
         None => (false, false),
     };
     let boot = update::on_boot(config.board, &cmdline, boot_mounted, signature);
+    if config.http.token_sha256.is_empty() {
+        config.http.token_sha256 =
+            system::provisioned_token(Path::new("/boot"), Path::new("/perm")).unwrap_or_default();
+    }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()

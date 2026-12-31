@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crazy_core::modules::ModuleDeps;
 use nix::mount::{MsFlags, mount};
+use sha2::{Digest as _, Sha256};
 use tracing::{info, warn};
 
 /// Mounts the API file systems. Failures are logged and skipped: a partial system is more
@@ -176,6 +177,56 @@ pub(crate) fn mount_disk(disk: &BootDisk) -> (bool, bool) {
     (boot, perm)
 }
 
+/// File on the boot partition from which an image built without a token takes it.
+const TOKEN_FILE: &str = "token.txt";
+
+/// Returns the access token hash of an image built without one. The token from
+/// [`TOKEN_FILE`] is hashed into `perm` and the file removed, so the token itself does not
+/// stay on the card.
+pub(crate) fn provisioned_token(boot: &Path, perm: &Path) -> Option<String> {
+    let given = boot.join(TOKEN_FILE);
+    let stored = perm.join("token.sha256");
+    match fs::read_to_string(&given) {
+        Ok(token) if !token.trim().is_empty() => {
+            let hash = hex::encode(Sha256::digest(token.trim().as_bytes()));
+            match write_synced(&stored, &hash) {
+                Ok(()) => {
+                    info!("stored the access token from {TOKEN_FILE}");
+                    if let Err(e) = fs::remove_file(&given) {
+                        warn!("remove {}: {e}", given.display());
+                    }
+                }
+                // The token still works for this boot, and the file stays for the next.
+                Err(e) => warn!("store {}: {e}", stored.display()),
+            }
+            return Some(hash);
+        }
+        Ok(_) => warn!("{TOKEN_FILE} is empty"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => warn!("read {}: {e}", given.display()),
+    }
+    let hash = fs::read_to_string(&stored)
+        .ok()
+        .map(|h| h.trim().to_owned());
+    if hash.is_none() {
+        warn!("no access token, the API stays locked until {TOKEN_FILE} is on the boot partition");
+    }
+    hash
+}
+
+fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
 /// Moves the clock forward to the image build time if it is earlier. Boards without a
 /// real-time clock otherwise start in 1970, which breaks TLS certificate checks.
 pub(crate) fn clock_floor(build_epoch: u64) {
@@ -195,6 +246,24 @@ pub(crate) fn clock_floor(build_epoch: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stores_the_token_from_the_boot_partition() {
+        let root = tempfile::tempdir().unwrap();
+        let (boot, perm) = (root.path().join("boot"), root.path().join("perm"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::create_dir_all(&perm).unwrap();
+        assert_eq!(provisioned_token(&boot, &perm), None);
+
+        fs::write(boot.join(TOKEN_FILE), "s3cret\r\n").unwrap();
+        let hash = hex::encode(Sha256::digest(b"s3cret"));
+        assert_eq!(
+            provisioned_token(&boot, &perm).as_deref(),
+            Some(hash.as_str())
+        );
+        assert!(!boot.join(TOKEN_FILE).exists());
+        assert_eq!(provisioned_token(&boot, &perm), Some(hash));
+    }
 
     #[test]
     fn finds_disk_by_signature() {

@@ -51,6 +51,9 @@ Services run as uid and gid 1000 unless configured otherwise. Capabilities liste
 
 * The management API requires a 256-bit random token. It is created on the first build in
   `.crazy/token`, and the image stores only its SHA-256.
+* An image built with `--no-token`, such as a release image, locks the API until the device
+  finds a `token.txt` on the boot partition. It stores the token's SHA-256 in `/perm` and
+  deletes the file.
 * The API is plain HTTP. Use it on a trusted network or behind a VPN.
 * Updates are checked against the SHA-256 the client sends and replace the inactive slot only
   after the check passes.

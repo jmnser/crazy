@@ -1,5 +1,19 @@
 # Raspberry Pi
 
+## Try the release image
+
+Each [release](https://github.com/jmnser/crazy/releases/latest) has an image for the Pi 3B that
+runs the `hello` example service. It has no access token, so you add your own.
+
+1. Write `crazyos_<version>_pi3b.img.xz` to the SD card with Raspberry Pi Imager ("Use custom"),
+   or: `xz -dc crazyos_*_pi3b.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync`.
+2. Create an appliance, whose token the card gets: `crazy new kitchen --board pi3 && cd kitchen`.
+3. Mount the card's `CRAZYBOOT` partition and write the token to it:
+   `crazy token > /media/$USER/CRAZYBOOT/token.txt`.
+4. Boot the Pi with Ethernet connected. It stores the token's hash and deletes `token.txt`.
+5. Check it with `crazy status -a crazyos`, then replace the example with your appliance:
+   `crazy update -a crazyos`.
+
 ## First install
 
 1. Get the firmware and a kernel as in [kernel.md](kernel.md).
