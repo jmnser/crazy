@@ -39,7 +39,9 @@ flowchart LR
 * **Least privilege by default.** Services run as an unprivileged user and keep only the Linux
   capabilities they list, for example `CAP_NET_BIND_SERVICE`.
 * **Persistent storage per service.** Each service gets `/perm/<name>` on an ext4 partition.
-* **No secrets in the image.** The device only stores the SHA-256 of its access token.
+* **No access token in the image.** The device only stores the SHA-256 of its access token.
+* **Wi-Fi without a supplicant.** Init joins WPA2-Personal networks itself, for example on a
+  Zero 2 W, which has no Ethernet.
 * **Hardware watchdog and boot-time clock floor.** Once init runs, a hung system resets
   itself, and boards without a real-time clock never start in 1970.
 * **Observability.** A status page, logs per service, a JSON API and Prometheus metrics.

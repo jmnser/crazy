@@ -54,4 +54,37 @@ UART, add `dtoverlay=disable-bt` to `kernel.config_txt`, which turns off Bluetoo
   [updates.md](updates.md).
 * The Zero 2 W has 512 MB of RAM. To test with that limit on a Pi 3, add `total_mem=512` to
   `kernel.config_txt`.
-* The Zero 2 W has no Ethernet. Wi-Fi is not supported yet.
+* The Zero 2 W has no Ethernet. Use Wi-Fi, see below.
+
+## Wi-Fi
+
+Init joins WPA2-Personal networks with CCMP (AES), which includes WPA2/WPA3 transition mode.
+WPA3-only and enterprise networks are not supported.
+
+1. Get the firmware as in [kernel.md](kernel.md#wi-fi-firmware).
+2. Add Wi-Fi to `crazy.toml`:
+
+   ```toml
+   [kernel]
+   modules = ["brcmfmac", "brcmfmac-cyw", "brcmfmac-wcc"]
+   modules_dir = "firmware/modules/6.18.33-v8+"
+   lib_firmware_dir = "lib-firmware"
+
+   [network]
+   dhcp = ["wlan0"]
+
+   [network.wifi]
+   ssid = "home"
+   ```
+
+3. Store the passphrase outside `crazy.toml`:
+
+   ```sh
+   mkdir -p .crazy && printf '%s\n' 'the passphrase' > .crazy/wifi-passphrase
+   ```
+
+4. Build and flash as above. The console shows `wlan0: joined "home"`, then the DHCP address.
+
+`brcmfmac` loads a vendor module with `modprobe`, which crazyOS does not have, so both vendor
+modules, `brcmfmac-cyw` and `brcmfmac-wcc`, are listed. Which one a chip needs differs between
+kernel versions, and the unused one is harmless.

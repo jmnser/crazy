@@ -12,6 +12,7 @@ use std::time::Duration;
 use dhcproto::v4::{DhcpOption, Flags, Message, MessageType, Opcode, OptionCode};
 use dhcproto::{Decodable, Decoder, Encodable};
 use tokio::net::UdpSocket;
+use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 
@@ -36,7 +37,13 @@ pub(crate) fn loopback_up() {
 }
 
 /// Configures `iface` with DHCP and keeps renewing the lease. Never returns.
-pub(crate) async fn run_dhcp(iface: String, state: Arc<State>) {
+///
+/// With `link`, DHCP waits while it is `false`, such as before Wi-Fi has its keys.
+pub(crate) async fn run_dhcp(
+    iface: String,
+    mut link: Option<watch::Receiver<bool>>,
+    state: Arc<State>,
+) {
     let mac = loop {
         if let Some(mac) = read_mac(&iface) {
             break mac;
@@ -59,6 +66,15 @@ pub(crate) async fn run_dhcp(iface: String, state: Arc<State>) {
     let mut lease: Option<(Lease, Instant)> = None;
     let mut retry = Duration::from_secs(2);
     loop {
+        if let Some(link) = &mut link
+            && !*link.borrow()
+        {
+            if link.wait_for(|up| *up).await.is_err() {
+                warn!("{iface}: link state lost");
+                return;
+            }
+            retry = Duration::from_secs(2);
+        }
         let current = lease.as_ref().filter(|(l, at)| at.elapsed() < l.duration);
         let result = match current {
             Some((l, _)) => {
@@ -88,7 +104,8 @@ pub(crate) async fn run_dhcp(iface: String, state: Arc<State>) {
     }
 }
 
-fn read_mac(iface: &str) -> Option<Vec<u8>> {
+/// Reads the MAC address of `iface`.
+pub(crate) fn read_mac(iface: &str) -> Option<Vec<u8>> {
     let text = fs::read_to_string(format!("/sys/class/net/{iface}/address")).ok()?;
     let mac: Option<Vec<u8>> = text
         .trim()

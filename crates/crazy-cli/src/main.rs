@@ -15,6 +15,7 @@ mod flash;
 mod remote;
 mod run;
 mod scaffold;
+mod wifi;
 
 use std::fs;
 use std::io::Read as _;
@@ -311,6 +312,7 @@ fn build_info(config: &Config, with_token: bool) -> Result<assemble::BuildInfo> 
         version: version_from_epoch(epoch),
         epoch,
         token_sha256,
+        wifi: wifi::runtime(config)?,
     })
 }
 

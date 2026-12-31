@@ -21,6 +21,7 @@ pub(crate) struct BuildInfo {
     pub version: String,
     pub epoch: u64,
     pub token_sha256: String,
+    pub wifi: Option<crazy_core::config::Wifi>,
 }
 
 /// Builds the files of one slot. The initramfs is written to the state directory.
@@ -75,6 +76,14 @@ fn initramfs(config: &Config, bins: &Binaries, info: &BuildInfo) -> Result<Initr
         Source::Path(bins.init.clone()),
     )?;
     let modules = add_modules(config, &mut fs)?;
+    if let Some(dir) = &config.kernel.lib_firmware_dir {
+        let dir = config.resolve(dir);
+        let mut files = Vec::new();
+        walk(&dir, &dir, &mut files)?;
+        for (rel, path) in files {
+            fs.file(&format!("lib/firmware/{rel}"), 0o644, Source::Path(path))?;
+        }
+    }
     let mut services = Vec::new();
     for ((name, bin), service) in bins.services.iter().zip(&config.services) {
         let path = format!("{}/{name}", crazy_core::SERVICES_DIR);
@@ -92,6 +101,7 @@ fn initramfs(config: &Config, bins: &Binaries, info: &BuildInfo) -> Result<Initr
         modules,
         network: Network {
             dhcp: config.network.dhcp.clone(),
+            wifi: info.wifi.clone(),
         },
         ntp_servers: config.network.ntp.clone(),
         http: Http {
@@ -106,7 +116,8 @@ fn initramfs(config: &Config, bins: &Binaries, info: &BuildInfo) -> Result<Initr
     };
     fs.file(
         crazy_core::RUNTIME_CONFIG_PATH,
-        0o644,
+        // Root only: it can hold the Wi-Fi key, and services run unprivileged.
+        0o600,
         runtime.render()?.into(),
     )?;
     fs.file(

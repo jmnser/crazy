@@ -13,6 +13,7 @@ mod supervisor;
 mod sys;
 mod system;
 mod update;
+mod wifi;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -102,8 +103,18 @@ async fn run(state: Arc<State>, perm_mounted: bool) {
     }
 
     net::loopback_up();
+    let wifi = state
+        .config
+        .network
+        .wifi
+        .clone()
+        .map(|wifi| (wifi.interface.clone(), wifi::spawn(wifi)));
     for iface in &state.config.network.dhcp {
-        tokio::spawn(net::run_dhcp(iface.clone(), state.clone()));
+        let link = wifi
+            .as_ref()
+            .filter(|(wifi_iface, _)| wifi_iface == iface)
+            .map(|(_, joined)| joined.clone());
+        tokio::spawn(net::run_dhcp(iface.clone(), link, state.clone()));
     }
     tokio::spawn(ntp::run(state.config.ntp_servers.clone(), state.clone()));
     for service in &state.services {

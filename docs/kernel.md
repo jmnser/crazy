@@ -22,6 +22,21 @@ Set `kernel.modules_dir` to the release directory there, such as `firmware/modul
 The `kernel8.img` kernel has everything a Pi 3B or Zero 2 W needs built in: SD card, VFAT,
 ext4, the smsc95xx Ethernet (`eth0`) and the watchdog. Only Wi-Fi (`brcmfmac`) is a module.
 
+### Wi-Fi firmware
+
+The `brcmfmac` driver loads its firmware from `/lib/firmware`. Copy the files for the Pi 3B and
+Zero 2 W chips (`43430`, `43436`) from
+[firmware-nonfree](https://github.com/RPi-Distro/firmware-nonfree) and set
+`kernel.lib_firmware_dir = "lib-firmware"`. The Pi 3B+ and 3A+ need `brcmfmac43455*` instead.
+
+```sh
+git clone --depth 1 https://github.com/RPi-Distro/firmware-nonfree
+mkdir -p lib-firmware/brcm
+cp -L firmware-nonfree/debian/added-firmware/brcm/brcmfmac4343[06]* lib-firmware/brcm/
+```
+
+`cp -L` resolves the board-specific links. The files take about 5 MB of the initramfs.
+
 ## QEMU
 
 For `qemu-x86-64`, a distribution kernel works. `crazy new` picks the newest readable kernel in
