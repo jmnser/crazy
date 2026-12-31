@@ -1,0 +1,2 @@
+# Keeps `svu next` in 0.x: breaking changes bump the minor version until 1.0.0 is tagged by hand.
+v0: true
