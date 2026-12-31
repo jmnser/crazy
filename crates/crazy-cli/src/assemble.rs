@@ -104,6 +104,7 @@ fn initramfs(config: &Config, bins: &Binaries, info: &BuildInfo) -> Result<Initr
             wifi: info.wifi.clone(),
         },
         ntp_servers: config.network.ntp.clone(),
+        sysctl: config.sysctl.clone(),
         http: Http {
             listen: config.http.listen,
             token_sha256: info.token_sha256.clone(),

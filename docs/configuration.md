@@ -32,6 +32,10 @@ ntp = ["pool.ntp.org"]        # Empty list disables NTP.
 ssid = "home"
 interface = "wlan0"           # Default wlan0. Must also be listed in network.dhcp.
 
+[sysctl]                      # Optional. Written to /proc/sys after the modules are loaded.
+"net.ipv4.ip_forward" = "1"
+"net.ipv6.conf.all.forwarding" = "1"
+
 [http]
 listen = "0.0.0.0:80"
 
@@ -53,6 +57,10 @@ capabilities = ["CAP_NET_BIND_SERVICE"]
 wait_for_network = true       # Start once DHCP has an address.
 wait_for_clock = true         # Start once NTP has set the clock.
 ```
+
+Init writes the `sysctl` values once, after loading the modules and before the network and
+the services start. Keys of interfaces that appear later, such as `net.ipv4.conf.wlan0.*`,
+fail with a warning.
 
 The access token lives in `.crazy/token`. `CRAZY_TOKEN` overrides it.
 

@@ -58,6 +58,7 @@ fn main() {
     }
     system::clock_floor(config.build_epoch);
     system::load_modules(&config.modules);
+    system::apply_sysctls(&config.sysctl);
 
     let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let signature = crazy_core::boot::cmdline_value(&cmdline, crazy_core::CMDLINE_DISK)

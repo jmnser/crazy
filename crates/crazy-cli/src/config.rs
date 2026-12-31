@@ -1,5 +1,6 @@
 //! `crazy.toml`, the description of one appliance.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,9 @@ pub(crate) struct Config {
     pub kernel: Kernel,
     #[serde(default)]
     pub network: Network,
+    /// Kernel parameters written to `/proc/sys` at boot, such as `"net.ipv4.ip_forward" = "1"`.
+    #[serde(default)]
+    pub sysctl: BTreeMap<String, String>,
     #[serde(default)]
     pub http: Http,
     #[serde(default)]
@@ -265,6 +269,14 @@ impl Config {
         if !self.kernel.modules.is_empty() && self.kernel.modules_dir.is_none() {
             bail!("kernel.modules needs kernel.modules_dir");
         }
+        for (key, value) in &self.sysctl {
+            if crazy_core::config::sysctl_path(key).is_none() {
+                bail!("sysctl {key:?} is not a valid kernel parameter name");
+            }
+            if value.contains('\n') {
+                bail!("sysctl {key}: the value must be a single line");
+            }
+        }
         if let Some(wifi) = &self.network.wifi {
             if wifi.ssid.is_empty() || wifi.ssid.len() > 32 {
                 bail!("network.wifi.ssid must be 1 to 32 bytes long");
@@ -384,6 +396,18 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn validates_sysctl() {
+        let base = "hostname = \"crazy\"\nboard = \"qemu-x86-64\"\n[kernel]\nimage = \"vmlinuz\"\n";
+        let ok = parse(&format!(
+            "{base}[sysctl]\n\"net.ipv4.ip_forward\" = \"1\"\n"
+        ))
+        .unwrap();
+        assert_eq!(ok.sysctl["net.ipv4.ip_forward"], "1");
+        assert!(parse(&format!("{base}[sysctl]\n\"net/../x\" = \"1\"\n")).is_err());
+        assert!(parse(&format!("{base}[sysctl]\n\"kernel.x\" = \"1\\n2\"\n")).is_err());
     }
 
     #[test]
