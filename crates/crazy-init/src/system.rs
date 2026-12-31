@@ -182,7 +182,7 @@ const TOKEN_FILE: &str = "token.txt";
 
 /// Shortest token accepted from [`TOKEN_FILE`], in bytes. `crazy token` writes 64.
 const MIN_TOKEN_LEN: usize = 32;
-/// Longest [`TOKEN_FILE`] read, in bytes.
+/// Largest [`TOKEN_FILE`] accepted, in bytes.
 const MAX_TOKEN_FILE: u64 = 4096;
 
 /// Returns the access token hash of an image built without one. A token in [`TOKEN_FILE`] is
@@ -245,6 +245,11 @@ fn read_token_file(path: &Path) -> Option<String> {
         warn!("ignoring {TOKEN_FILE}, a token needs at least {MIN_TOKEN_LEN} bytes");
         return None;
     }
+    // A file that `erase` zeroed but could not remove must not become a known token.
+    if token.chars().any(char::is_control) {
+        warn!("ignoring {TOKEN_FILE}, it contains control characters");
+        return None;
+    }
     Some(token.to_owned())
 }
 
@@ -258,7 +263,8 @@ fn erase(path: &Path) {
             let len = file.metadata()?.len();
             std::io::copy(&mut std::io::repeat(0).take(len), &mut file)?;
             file.sync_all()?;
-            fs::remove_file(path)
+            fs::remove_file(path)?;
+            fs::File::open(path.parent().unwrap_or(Path::new("/")))?.sync_all()
         });
     if let Err(e) = erased {
         warn!("erase {}: {e}", path.display());
@@ -308,7 +314,7 @@ mod tests {
         let hash = hex::encode(Sha256::digest(token.as_bytes()));
         assert_eq!(provisioned_token(&boot, Some(&perm)), None);
 
-        for rejected in ["short".to_owned(), "x".repeat(4097)] {
+        for rejected in ["short".to_owned(), "x".repeat(4097), "\0".repeat(64)] {
             fs::write(boot.join(TOKEN_FILE), rejected).unwrap();
             assert_eq!(provisioned_token(&boot, Some(&perm)), None);
         }
