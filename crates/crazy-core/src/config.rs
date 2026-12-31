@@ -64,14 +64,30 @@ const fn default_trial_deadline() -> u64 {
 pub struct Network {
     /// Interfaces to configure with DHCP (IPv4).
     pub dhcp: Vec<String>,
+    /// The WPA2-Personal network to join, if any.
+    #[serde(default)]
+    pub wifi: Option<Wifi>,
 }
 
 impl Default for Network {
     fn default() -> Self {
         Self {
             dhcp: vec!["eth0".to_owned()],
+            wifi: None,
         }
     }
+}
+
+/// A WPA2-Personal network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wifi {
+    /// Wireless interface, such as `wlan0`.
+    pub interface: String,
+    /// Network name.
+    pub ssid: String,
+    /// Hex pairwise master key, derived from the passphrase and the SSID. The image never
+    /// contains the passphrase, but the key grants the same access to the network.
+    pub pmk: String,
 }
 
 /// The management HTTP server.
@@ -175,6 +191,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.network.dhcp, ["eth0"]);
+        assert_eq!(config.network.wifi, None);
         assert_eq!(config.commit_after_secs, 30);
         let service = &config.services[0];
         assert_eq!((service.settings.uid, service.settings.gid), (1000, 1000));

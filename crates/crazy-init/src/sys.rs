@@ -198,3 +198,91 @@ pub(crate) fn watchdog_set_timeout(fd: &std::fs::File, secs: i32) -> io::Result<
     check(unsafe { libc::ioctl(fd.as_raw_fd(), WDIOC_SETTIMEOUT, &raw mut value) }.into())?;
     Ok(value)
 }
+
+/// The index of a network interface.
+pub(crate) fn ifindex(name: &str) -> io::Result<i32> {
+    let text = std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))?;
+    text.trim()
+        .parse()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// A packet socket for EAPOL frames (IEEE 802.1X) on one interface.
+pub(crate) struct EapolSocket {
+    sock: socket2::Socket,
+    ifindex: i32,
+}
+
+/// `ETH_P_PAE`, the EAPOL ethertype.
+const ETH_P_PAE: u16 = 0x888e;
+
+fn sockaddr_ll(ifindex: i32, addr: [u8; 6]) -> libc::sockaddr_ll {
+    let mut sll_addr = [0u8; 8];
+    sll_addr[..6].copy_from_slice(&addr);
+    libc::sockaddr_ll {
+        sll_family: libc::sa_family_t::try_from(libc::AF_PACKET).unwrap_or_default(),
+        sll_protocol: ETH_P_PAE.to_be(),
+        sll_ifindex: ifindex,
+        sll_hatype: 0,
+        sll_pkttype: 0,
+        sll_halen: 6,
+        sll_addr,
+    }
+}
+
+impl EapolSocket {
+    /// Opens a socket that receives only EAPOL frames of interface `ifindex`.
+    pub(crate) fn open(ifindex: i32, read_timeout: std::time::Duration) -> io::Result<Self> {
+        let sock = socket2::Socket::new(
+            socket2::Domain::PACKET,
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::from(i32::from(ETH_P_PAE.to_be()))),
+        )?;
+        sock.set_read_timeout(Some(read_timeout))?;
+        let addr = sockaddr_ll(ifindex, [0; 6]);
+        let len = libc::socklen_t::try_from(size_of::<libc::sockaddr_ll>()).unwrap_or_default();
+        // SAFETY: `addr` is a valid `sockaddr_ll` that outlives the call, and `len` is its size.
+        check(unsafe { libc::bind(sock.as_raw_fd(), (&raw const addr).cast(), len) }.into())?;
+        Ok(Self { sock, ifindex })
+    }
+
+    /// Receives one frame into `buf`. Returns its length and the sender's MAC address.
+    pub(crate) fn recv(&self, buf: &mut [u8]) -> io::Result<(usize, [u8; 6])> {
+        let mut addr = sockaddr_ll(0, [0; 6]);
+        let mut len = libc::socklen_t::try_from(size_of::<libc::sockaddr_ll>()).unwrap_or_default();
+        // SAFETY: `buf` and `addr` are valid for writes of the lengths passed, for the whole call.
+        let n = unsafe {
+            libc::recvfrom(
+                self.sock.as_raw_fd(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                (&raw mut addr).cast(),
+                &raw mut len,
+            )
+        };
+        let n = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
+        let mut mac = [0u8; 6];
+        mac.copy_from_slice(&addr.sll_addr[..6]);
+        Ok((n, mac))
+    }
+
+    /// Sends one frame to `dest`.
+    pub(crate) fn send(&self, dest: [u8; 6], frame: &[u8]) -> io::Result<()> {
+        let addr = sockaddr_ll(self.ifindex, dest);
+        let len = libc::socklen_t::try_from(size_of::<libc::sockaddr_ll>()).unwrap_or_default();
+        // SAFETY: `frame` and `addr` are valid for reads of the lengths passed, for the whole call.
+        let n = unsafe {
+            libc::sendto(
+                self.sock.as_raw_fd(),
+                frame.as_ptr().cast(),
+                frame.len(),
+                0,
+                (&raw const addr).cast(),
+                len,
+            )
+        };
+        usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
+        Ok(())
+    }
+}

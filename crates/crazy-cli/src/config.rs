@@ -92,6 +92,9 @@ pub(crate) struct Kernel {
     /// Raspberry Pi firmware directory: `start*.elf`, `fixup*.dat`, `bootcode.bin`, `*.dtb`
     /// and `overlays/`.
     pub firmware_dir: Option<PathBuf>,
+    /// Directory copied to `/lib/firmware`, where drivers such as `brcmfmac` load their
+    /// firmware from.
+    pub lib_firmware_dir: Option<PathBuf>,
     /// Extra kernel arguments.
     #[serde(default)]
     pub cmdline: String,
@@ -108,6 +111,8 @@ pub(crate) struct Network {
     pub dhcp: Vec<String>,
     /// NTP servers.
     pub ntp: Vec<String>,
+    /// The WPA2-Personal network to join.
+    pub wifi: Option<Wifi>,
 }
 
 impl Default for Network {
@@ -115,8 +120,25 @@ impl Default for Network {
         Self {
             dhcp: vec!["eth0".to_owned()],
             ntp: vec!["pool.ntp.org".to_owned()],
+            wifi: None,
         }
     }
+}
+
+/// A WPA2-Personal network. The passphrase is not part of `crazy.toml`, see
+/// [`crate::wifi::passphrase`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Wifi {
+    /// Network name.
+    pub ssid: String,
+    /// Wireless interface.
+    #[serde(default = "default_wifi_interface")]
+    pub interface: String,
+}
+
+fn default_wifi_interface() -> String {
+    "wlan0".to_owned()
 }
 
 /// Management HTTP server settings.
@@ -243,6 +265,17 @@ impl Config {
         if !self.kernel.modules.is_empty() && self.kernel.modules_dir.is_none() {
             bail!("kernel.modules needs kernel.modules_dir");
         }
+        if let Some(wifi) = &self.network.wifi {
+            if wifi.ssid.is_empty() || wifi.ssid.len() > 32 {
+                bail!("network.wifi.ssid must be 1 to 32 bytes long");
+            }
+            if !self.network.dhcp.contains(&wifi.interface) {
+                bail!(
+                    "add {:?} to network.dhcp, or the Wi-Fi interface gets no address",
+                    wifi.interface
+                );
+            }
+        }
         Ok(())
     }
 
@@ -331,6 +364,26 @@ mod tests {
             .is_err()
         );
         assert!(parse(&format!("{base}[[service]]\nname = \"x\"\npath = \"a\"\n[[service]]\nname = \"x\"\npath = \"b\"\n")).is_err());
+    }
+
+    #[test]
+    fn wifi_needs_dhcp() {
+        let base = "hostname = \"crazy\"\nboard = \"qemu-x86-64\"\n[kernel]\nimage = \"vmlinuz\"\n";
+        let ok = parse(&format!(
+            "{base}[network]\ndhcp = [\"wlan0\"]\nwifi = {{ ssid = \"home\" }}\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            ok.network.wifi.map(|w| w.interface).as_deref(),
+            Some("wlan0")
+        );
+        assert!(parse(&format!("{base}[network.wifi]\nssid = \"home\"\n")).is_err());
+        assert!(
+            parse(&format!(
+                "{base}[network]\ndhcp = [\"wlan0\"]\nwifi = {{ ssid = \"\" }}\n"
+            ))
+            .is_err()
+        );
     }
 
     #[test]

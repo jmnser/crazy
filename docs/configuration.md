@@ -20,12 +20,17 @@ image = "firmware/boot/kernel8.img"
 firmware_dir = "firmware/boot"            # Pi only. See kernel.md.
 modules_dir = "kernel/lib/modules/6.12.0" # Optional. Must end in the kernel release.
 modules = ["brcmfmac"]                    # Loaded at boot, dependencies included.
+lib_firmware_dir = "lib-firmware"        # Optional. Copied to /lib/firmware, for brcmfmac.
 cmdline = "quiet"                         # Extra kernel arguments.
 config_txt = "dtoverlay=disable-bt"       # Extra lines for the Pi's config.txt.
 
 [network]
 dhcp = ["eth0"]               # Interfaces configured with DHCP.
 ntp = ["pool.ntp.org"]        # Empty list disables NTP.
+
+[network.wifi]                # Optional. A WPA2-Personal network with CCMP (AES).
+ssid = "home"
+interface = "wlan0"           # Default wlan0. Must also be listed in network.dhcp.
 
 [http]
 listen = "0.0.0.0:80"
@@ -50,3 +55,8 @@ wait_for_clock = true         # Start once NTP has set the clock.
 ```
 
 The access token lives in `.crazy/token`. `CRAZY_TOKEN` overrides it.
+
+The Wi-Fi passphrase lives in `.crazy/wifi-passphrase`, and `CRAZY_WIFI_PASSPHRASE` overrides
+it. A 64-digit hex key works instead of a passphrase. The image stores only the key derived
+from the passphrase and the SSID, but that key grants the same access to the network, so treat
+images and update archives of Wi-Fi appliances as secret.
