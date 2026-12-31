@@ -232,7 +232,6 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-/// Reads the access token, creating it if `create` is set and none exists.
 /// The token in `CRAZY_TOKEN`, if set.
 fn env_token() -> Result<Option<String>> {
     match std::env::var("CRAZY_TOKEN") {
@@ -242,6 +241,7 @@ fn env_token() -> Result<Option<String>> {
     }
 }
 
+/// Reads the access token, creating it if `create` is set and none exists.
 fn token(config: &Config, create: bool) -> Result<String> {
     if let Some(token) = env_token()? {
         return Ok(token);
@@ -344,7 +344,9 @@ fn build(config: &Config, output: &Path, with_token: bool) -> Result<()> {
 /// Connects for commands that only talk to the device. With `--address` and `CRAZY_TOKEN`,
 /// they work without a `crazy.toml`.
 fn device_only(args: &DeviceArgs) -> Result<Device> {
-    if let (Some(address), Some(token)) = (&args.address, env_token()?) {
+    if let Some(address) = &args.address
+        && let Some(token) = env_token()?
+    {
         return Ok(Device::new(address, &token));
     }
     connect(args).map(|(_, device)| device)
