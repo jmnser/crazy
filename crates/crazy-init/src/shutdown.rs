@@ -98,10 +98,12 @@ async fn kill_remaining() {
 fn unmount_disk() {
     nix::unistd::sync();
     for target in ["/perm", "/boot"] {
-        if umount2(target, MntFlags::empty()).is_err() {
+        if let Err(e) = umount2(target, MntFlags::empty()) {
+            warn!("unmount {target}: {e}");
             // Busy file systems are detached, the sync above already flushed them.
             let _ = umount2(target, MntFlags::MNT_DETACH);
         }
     }
     nix::unistd::sync();
+    logbuf::flush_console();
 }

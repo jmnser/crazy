@@ -21,9 +21,21 @@ pub(crate) struct Binaries {
 pub(crate) fn build_all(config: &Config) -> Result<Binaries> {
     let target = config.board.target();
     let target_dir = config.state_dir().join("target");
-    let init_source = init_source(&config.init, crate::RELEASE);
+    let init_source = init_source(&config.init, crazy_core::RELEASE);
+    // Init built from the release tag reports the release version, not the crate version.
+    let init_version = crazy_core::RELEASE.filter(|v| {
+        init_source.git.as_deref() == Some(DEFAULT_INIT_GIT)
+            && init_source.rev.as_deref() == Some(format!("v{v}").as_str())
+    });
     out!("building crazy-init for {target}");
-    let init = build(config, &init_source, "crazy-init", "init", &target_dir)?;
+    let init = build(
+        config,
+        &init_source,
+        "crazy-init",
+        "init",
+        &target_dir,
+        init_version,
+    )?;
     let mut services = Vec::new();
     for service in &config.services {
         out!("building service {}", service.name);
@@ -33,6 +45,7 @@ pub(crate) fn build_all(config: &Config) -> Result<Binaries> {
             &service.name,
             &service.name,
             &target_dir,
+            None,
         )?;
         services.push((service.name.clone(), bin));
     }
@@ -59,6 +72,7 @@ fn build(
     default_bin: &str,
     label: &str,
     target_dir: &Path,
+    version: Option<&str>,
 ) -> Result<PathBuf> {
     let target = config.board.target();
     let bin = source.bin.as_deref().unwrap_or(default_bin);
@@ -102,6 +116,9 @@ fn build(
         } else {
             cmd.args(["--package", package]);
         }
+    }
+    if let Some(version) = version {
+        cmd.env("CRAZY_VERSION", version);
     }
     set_linker(&mut cmd, target);
     let status = cmd

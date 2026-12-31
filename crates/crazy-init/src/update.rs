@@ -457,7 +457,10 @@ fn commit(state: &State) -> bool {
         error!("commit slot {current}: {e}");
         return false;
     }
-    let last_failed = read_state().and_then(|s| s.last_failed);
+    // A failed slot that now commits holds a working update, so its failure is history.
+    let last_failed = read_state()
+        .and_then(|s| s.last_failed)
+        .filter(|&failed| failed != current);
     let next = BootState {
         last_failed,
         ..BootState::new(current)
@@ -467,7 +470,10 @@ fn commit(state: &State) -> bool {
         return false;
     }
     let _ = fs::remove_file(boot_path(boot::TRYBOOT_TXT));
-    state.boot().trial = false;
+    let mut boot = state.boot();
+    boot.trial = false;
+    boot.last_failed = last_failed;
+    drop(boot);
     info!("committed slot {current}");
     true
 }

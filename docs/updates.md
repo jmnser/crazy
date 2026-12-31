@@ -61,4 +61,4 @@ can corrupt the boot partition. Keep power stable while `crazy update` runs.
 | `committed` | The slot known to work |
 | `trial` | A slot that has not proven itself yet |
 | `trial_boots` | Boots of the trial slot, counted on boards without `tryboot` |
-| `last_failed` | The last slot that was rolled back, shown on the status page |
+| `last_failed` | The last slot that was rolled back, shown on the status page until that slot commits |
