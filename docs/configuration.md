@@ -65,6 +65,10 @@ invalid keys, two keys for the same parameter, and empty values or values with c
 characters. Keys of interfaces that appear later, such as `net.ipv4.conf.wlan0.*`, fail with a
 warning.
 
+`crazy build` resolves a `git` source to its commit with `git ls-remote` and caches its build
+for that commit in `.crazy/git-target`. Without `git`, or for a short commit hash, it builds from
+scratch each time.
+
 The access token lives in `.crazy/token`. `CRAZY_TOKEN` overrides it. With `--address` and
 `CRAZY_TOKEN`, `crazy status`, `logs` and `reboot` need no `crazy.toml`.
 
