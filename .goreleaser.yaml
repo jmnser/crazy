@@ -1,5 +1,5 @@
-# Release config from the Rust template, with a build of the static `crazy` CLI. Plain Cargo
-# links the musl targets with rust-lld (.cargo/config.toml), so no Zig or C toolchain is needed.
+# Plain Cargo builds the static `crazy` CLI and links the musl targets with rust-lld
+# (.cargo/config.toml), so no Zig or C toolchain is needed.
 version: 2
 
 project_name: crazy
@@ -53,5 +53,9 @@ changelog:
       order: 999
 
 release:
+  # The release workflow makes the draft public once every asset is uploaded.
+  draft: true
+  replace_existing_draft: true
+  replace_existing_artifacts: true
   prerelease: auto
   name_template: "v{{ .Version }}"

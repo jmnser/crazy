@@ -1,8 +1,8 @@
 name: Release
 
 # Every push to main tags the version svu derives from the conventional commits since the
-# last tag (kept in 0.x by .svu.yml) and publishes its GitHub release. Main only
-# takes pull requests that passed CI, so this does not wait for CI again.
+# last tag (kept in 0.x by .svu.yml) and publishes its GitHub release. Main only takes pull
+# requests that passed CI, so this does not wait for CI again.
 on:
   push:
     branches: [main]
@@ -28,8 +28,8 @@ jobs:
         with:
           go-version: "1.27"
           cache: false
-      # The tag to release: the next version, or the current one if it tags this commit,
-      # so a rerun publishes a release that failed after its tag was pushed.
+      # Without a version bump, the latest tag is checked again, so a release that failed
+      # after its tag was pushed is published by a rerun or the next push.
       - id: svu
         run: |
           go install github.com/caarlos0/svu/v3@v3.4.4
@@ -38,7 +38,7 @@ jobs:
           next=$($svu next)
           if [ "$next" != "$current" ]; then
             echo "tag=$next" >> "$GITHUB_OUTPUT"
-          elif git describe --exact-match --tags HEAD >/dev/null 2>&1; then
+          elif [ "$current" != v0.0.0 ]; then
             echo "tag=$current" >> "$GITHUB_OUTPUT"
           fi
 
@@ -49,19 +49,25 @@ jobs:
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+      # GoReleaser publishes a draft that the last step makes public, so a release that is
+      # still a draft did not finish.
       - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
             git tag "$TAG"
-            git push origin "$TAG"
+            git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$TAG"
           fi
-          gh release view "$TAG" >/dev/null 2>&1 || echo "publish=true" >> "$GITHUB_OUTPUT"
+          git checkout -q "$TAG"
+          draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || true)
+          [ "$draft" = false ] || echo "publish=true" >> "$GITHUB_OUTPUT"
       - if: steps.tag.outputs.publish
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
@@ -69,3 +75,7 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - if: steps.tag.outputs.publish
+        run: gh release edit "$TAG" --draft=false
+        env:
+          GH_TOKEN: ${{ github.token }}

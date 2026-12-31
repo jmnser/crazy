@@ -35,6 +35,7 @@ pub(crate) const RELEASE: Option<&str> = match option_env!("CRAZY_VERSION") {
     _ => None,
 };
 
+/// The version that `--version` reports.
 const VERSION: &str = match RELEASE {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
