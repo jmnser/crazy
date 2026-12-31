@@ -73,8 +73,13 @@ pub(crate) fn apply_sysctls(params: &BTreeMap<String, String>) {
             warn!("invalid sysctl {key:?}");
             continue;
         };
-        match fs::write(Path::new("/proc/sys").join(path), value) {
-            Ok(()) => info!("sysctl {key} = {value}"),
+        // Without O_CREAT, a mistyped key fails with ENOENT.
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .open(Path::new("/proc/sys").join(path))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, value.as_bytes()));
+        match written {
+            Ok(()) => info!("sysctl {key} = {value:?}"),
             Err(e) => warn!("sysctl {key}: {e}"),
         }
     }

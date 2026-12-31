@@ -52,7 +52,7 @@ for _ in $(seq 120); do
 done
 cat "$work/status" || { cat "$work/console.log"; exit 1; }
 grep -q 'hello .*running' "$work/status" || { cat "$work/console.log"; exit 1; }
-"$crazy" logs -a "localhost:$port" | grep -q 'sysctl net.ipv4.ip_forward = 1'
+"$crazy" logs -a "localhost:$port" | grep -q 'sysctl net.ipv4.ip_forward = "1"'
 
 "$crazy" update -a "localhost:$port"
 "$crazy" status -a "localhost:$port" | tee "$work/status"
