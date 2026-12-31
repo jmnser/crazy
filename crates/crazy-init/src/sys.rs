@@ -262,6 +262,10 @@ impl EapolSocket {
             )
         };
         let n = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
+        if addr.sll_ifindex != self.ifindex {
+            // Queued before `bind` restricted the socket to the interface.
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let mut mac = [0u8; 6];
         mac.copy_from_slice(&addr.sll_addr[..6]);
         Ok((n, mac))

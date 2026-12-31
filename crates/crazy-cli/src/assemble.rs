@@ -116,7 +116,8 @@ fn initramfs(config: &Config, bins: &Binaries, info: &BuildInfo) -> Result<Initr
     };
     fs.file(
         crazy_core::RUNTIME_CONFIG_PATH,
-        0o644,
+        // Root only: it can hold the Wi-Fi key, and services run unprivileged.
+        0o600,
         runtime.render()?.into(),
     )?;
     fs.file(

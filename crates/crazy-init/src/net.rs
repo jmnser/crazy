@@ -104,7 +104,8 @@ pub(crate) async fn run_dhcp(
     }
 }
 
-fn read_mac(iface: &str) -> Option<Vec<u8>> {
+/// Reads the MAC address of `iface`.
+pub(crate) fn read_mac(iface: &str) -> Option<Vec<u8>> {
     let text = fs::read_to_string(format!("/sys/class/net/{iface}/address")).ok()?;
     let mac: Option<Vec<u8>> = text
         .trim()

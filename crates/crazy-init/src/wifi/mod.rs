@@ -12,13 +12,15 @@ use std::time::{Duration, Instant};
 
 use crazy_core::config::Wifi;
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
-use self::handshake::{GroupKey, RSN_IE, Supplicant};
+use self::handshake::{GroupKey, RSN_IE, Reply, Supplicant};
 use self::netlink::{Attrs, Genl};
 use crate::sys::{self, EapolSocket};
 
 const CMD_NEW_KEY: u8 = 11;
+const CMD_GET_STATION: u8 = 17;
+const CMD_SET_STATION: u8 = 18;
 const CMD_CONNECT: u8 = 46;
 const CMD_DISCONNECT: u8 = 48;
 const ATTR_IFINDEX: u16 = 3;
@@ -31,6 +33,8 @@ const ATTR_IE: u16 = 42;
 const ATTR_SSID: u16 = 52;
 const ATTR_AUTH_TYPE: u16 = 53;
 const ATTR_KEY_TYPE: u16 = 55;
+const ATTR_STA_FLAGS2: u16 = 67;
+const ATTR_CONTROL_PORT: u16 = 68;
 const ATTR_PRIVACY: u16 = 70;
 const ATTR_CIPHER_SUITES_PAIRWISE: u16 = 73;
 const ATTR_CIPHER_SUITE_GROUP: u16 = 74;
@@ -42,6 +46,7 @@ const WPA_VERSION_2: u32 = 2;
 const AUTHTYPE_OPEN_SYSTEM: u32 = 0;
 const CIPHER_CCMP: u32 = 0x000f_ac04;
 const AKM_PSK: u32 = 0x000f_ac02;
+const STA_FLAG_AUTHORIZED: u32 = 1;
 
 /// How long association and the 4-way handshake may take.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,32 +66,25 @@ pub(crate) fn spawn(wifi: Wifi) -> watch::Receiver<bool> {
     rx
 }
 
-fn run(wifi: &Wifi, ready: &watch::Sender<bool>) -> ! {
+fn run(wifi: &Wifi, ready: &watch::Sender<bool>) {
+    let iface = &wifi.interface;
     let mut pmk = [0u8; 32];
     if hex::decode_to_slice(&wifi.pmk, &mut pmk).is_err() {
-        warn!(
-            "{}: invalid Wi-Fi key in the runtime config",
-            wifi.interface
-        );
+        warn!("{iface}: invalid Wi-Fi key in the runtime config");
+        return;
     }
-    let mut waiting_logged = false;
-    let ifindex = loop {
-        match sys::ifindex(&wifi.interface) {
-            Ok(index) => break index,
-            Err(_) if !waiting_logged => {
-                info!("waiting for {}", wifi.interface);
-                waiting_logged = true;
-            }
-            Err(_) => {}
+    if sys::ifindex(iface).is_err() {
+        info!("waiting for {iface}");
+        while sys::ifindex(iface).is_err() {
+            std::thread::sleep(Duration::from_secs(1));
         }
-        std::thread::sleep(Duration::from_secs(1));
-    };
+    }
     let mut retry = Duration::from_secs(2);
     loop {
-        match session(wifi, ifindex, pmk, ready) {
+        match session(wifi, pmk, ready) {
             Ok(()) => retry = Duration::from_secs(2),
             Err(e) => {
-                warn!("{}: {e}", wifi.interface);
+                warn!("{iface}: {e}");
                 std::thread::sleep(retry);
                 retry = (retry * 2).min(Duration::from_secs(60));
             }
@@ -97,15 +95,14 @@ fn run(wifi: &Wifi, ready: &watch::Sender<bool>) -> ! {
 
 /// Joins once and stays until the connection is lost. Returns `Ok` after a connection that
 /// worked, so the next attempt starts without delay.
-fn session(
-    wifi: &Wifi,
-    ifindex: i32,
-    pmk: [u8; 32],
-    ready: &watch::Sender<bool>,
-) -> Result<(), String> {
+fn session(wifi: &Wifi, pmk: [u8; 32], ready: &watch::Sender<bool>) -> Result<(), String> {
     let iface = &wifi.interface;
+    // The index changes when the driver probes the device again, for example after a crash.
+    let ifindex = sys::ifindex(iface).map_err(|e| format!("interface index: {e}"))?;
     sys::link_up(iface).map_err(|e| format!("bring up: {e}"))?;
-    let own = read_mac(iface).ok_or("no MAC address")?;
+    let own: [u8; 6] = crate::net::read_mac(iface)
+        .and_then(|mac| mac.try_into().ok())
+        .ok_or("no MAC address")?;
     let mut nl = Genl::open("nl80211").map_err(|e| format!("nl80211: {e}"))?;
     let eapol = EapolSocket::open(ifindex, Duration::from_secs(1))
         .map_err(|e| format!("EAPOL socket: {e}"))?;
@@ -115,31 +112,48 @@ fn session(
     nl.request(CMD_CONNECT, &connect_attrs(index, &wifi.ssid))
         .map_err(|e| format!("connect to {:?}: {e}", wifi.ssid))?;
 
-    let mut supplicant = Supplicant::new(pmk, own, random_nonce()?);
+    let mut supplicant = Supplicant::new(pmk, own);
+    let mut ap: Option<[u8; 6]> = None;
+    let mut handshake_warned = false;
     let started = Instant::now();
     let mut carrier_lost: Option<Instant> = None;
     let mut buf = vec![0u8; 2048];
     loop {
         match eapol.recv(&mut buf) {
-            Ok((n, aa)) => match supplicant.handle(aa, &buf[..n]) {
-                Ok(Some(reply)) => {
-                    eapol
-                        .send(aa, &reply.frame)
-                        .map_err(|e| format!("send EAPOL: {e}"))?;
-                    if let Some(tk) = reply.pairwise {
-                        install(&mut nl, index, Some(aa), KEYTYPE_PAIRWISE, 0, &tk, &[])?;
-                    }
-                    if let Some(GroupKey { idx, key, rsc }) = &reply.group {
-                        install(&mut nl, index, None, KEYTYPE_GROUP, *idx, key, rsc)?;
-                    }
-                    if reply.complete && !*ready.borrow() {
-                        info!("{iface}: joined {:?}", wifi.ssid);
-                        ready.send_replace(true);
+            Ok((n, from)) => {
+                // EAPOL frames count only from the associated access point. A new one, after
+                // a roam or a re-association, starts the handshake over.
+                if ap != Some(from) {
+                    let current = associated_ap(&mut nl, index).unwrap_or(Some(from));
+                    if current != ap {
+                        ap = current;
+                        supplicant = Supplicant::new(pmk, own);
                     }
                 }
-                Ok(None) => {}
-                Err(e) => warn!("{iface}: handshake: {e}"),
-            },
+                if ap != Some(from) {
+                    debug!("{iface}: ignoring EAPOL from {from:02x?}");
+                    continue;
+                }
+                match supplicant.handle(from, &buf[..n], random_nonce) {
+                    Ok(Some(reply)) => {
+                        eapol
+                            .send(from, &reply.frame)
+                            .map_err(|e| format!("send EAPOL: {e}"))?;
+                        apply_keys(&mut nl, index, from, &reply)?;
+                        if reply.complete && !*ready.borrow() {
+                            info!("{iface}: joined {:?}", wifi.ssid);
+                            ready.send_replace(true);
+                        }
+                    }
+                    Ok(None) => {}
+                    // Forged frames must not flood the log.
+                    Err(e) if handshake_warned => debug!("{iface}: handshake: {e}"),
+                    Err(e) => {
+                        warn!("{iface}: handshake: {e}");
+                        handshake_warned = true;
+                    }
+                }
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -163,12 +177,54 @@ fn session(
     }
 }
 
+/// Installs the keys of a handshake reply. After the 4-way handshake, it opens the 802.1X
+/// port, which the driver kept closed for everything but EAPOL since CONNECT.
+fn apply_keys(nl: &mut Genl, ifindex: u32, ap: [u8; 6], reply: &Reply) -> Result<(), String> {
+    if let Some(tk) = reply.pairwise {
+        install(nl, ifindex, Some(ap), KEYTYPE_PAIRWISE, 0, &tk, &[])?;
+    }
+    if let Some(GroupKey { idx, key, rsc }) = &reply.group {
+        install(nl, ifindex, None, KEYTYPE_GROUP, *idx, key, rsc)?;
+    }
+    if reply.complete {
+        let authorized = 1u32 << STA_FLAG_AUTHORIZED;
+        let flags = [authorized.to_ne_bytes(), authorized.to_ne_bytes()].concat();
+        let result = nl.request(
+            CMD_SET_STATION,
+            &Attrs::default()
+                .u32(ATTR_IFINDEX, ifindex)
+                .bytes(ATTR_MAC, &ap)
+                .bytes(ATTR_STA_FLAGS2, &flags),
+        );
+        // FullMAC drivers such as brcmfmac open the port themselves and reject the request.
+        if let Err(e) = result {
+            debug!("authorize {ap:02x?}: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// The address of the access point the interface is associated with. `Ok(None)` while it is
+/// not associated, an error if the driver cannot list stations.
+fn associated_ap(nl: &mut Genl, ifindex: u32) -> io::Result<Option<[u8; 6]>> {
+    let stations = nl.dump(
+        CMD_GET_STATION,
+        &Attrs::default().u32(ATTR_IFINDEX, ifindex),
+    )?;
+    Ok(stations.iter().find_map(|payload| {
+        netlink::attrs(payload)
+            .find(|(kind, _)| *kind == ATTR_MAC)
+            .and_then(|(_, mac)| mac.try_into().ok())
+    }))
+}
+
 fn connect_attrs(ifindex: u32, ssid: &str) -> Attrs {
     Attrs::default()
         .u32(ATTR_IFINDEX, ifindex)
         .bytes(ATTR_SSID, ssid.as_bytes())
         .u32(ATTR_AUTH_TYPE, AUTHTYPE_OPEN_SYSTEM)
         .flag(ATTR_PRIVACY)
+        .flag(ATTR_CONTROL_PORT)
         .u32(ATTR_WPA_VERSIONS, WPA_VERSION_2)
         .u32(ATTR_CIPHER_SUITES_PAIRWISE, CIPHER_CCMP)
         .u32(ATTR_CIPHER_SUITE_GROUP, CIPHER_CCMP)
@@ -200,16 +256,6 @@ fn install(
     }
     nl.request(CMD_NEW_KEY, &attrs)
         .map_err(|e| format!("install key {idx}: {e}"))
-}
-
-fn read_mac(iface: &str) -> Option<[u8; 6]> {
-    let text = std::fs::read_to_string(format!("/sys/class/net/{iface}/address")).ok()?;
-    let bytes: Vec<u8> = text
-        .trim()
-        .split(':')
-        .map(|b| u8::from_str_radix(b, 16).ok())
-        .collect::<Option<_>>()?;
-    bytes.try_into().ok()
 }
 
 fn has_carrier(iface: &str) -> bool {

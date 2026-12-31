@@ -24,9 +24,10 @@ ext4, the smsc95xx Ethernet (`eth0`) and the watchdog. Only Wi-Fi (`brcmfmac`) i
 
 ### Wi-Fi firmware
 
-The `brcmfmac` driver loads its firmware from `/lib/firmware`. Copy the files for the Pi 3 and
-Zero 2 W chips from [firmware-nonfree](https://github.com/RPi-Distro/firmware-nonfree) and set
-`kernel.lib_firmware_dir = "lib-firmware"`:
+The `brcmfmac` driver loads its firmware from `/lib/firmware`. Copy the files for the Pi 3B and
+Zero 2 W chips (`43430`, `43436`) from
+[firmware-nonfree](https://github.com/RPi-Distro/firmware-nonfree) and set
+`kernel.lib_firmware_dir = "lib-firmware"`. The Pi 3B+ and 3A+ need `brcmfmac43455*` instead.
 
 ```sh
 git clone --depth 1 https://github.com/RPi-Distro/firmware-nonfree

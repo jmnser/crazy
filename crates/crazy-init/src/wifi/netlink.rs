@@ -5,8 +5,10 @@ use std::io::{self, Read as _};
 use std::time::Duration;
 
 const NLMSG_ERROR: u16 = 2;
+const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 1;
 const NLM_F_ACK: u16 = 4;
+const NLM_F_DUMP: u16 = 0x300;
 const GENL_ID_CTRL: u16 = 16;
 const CTRL_CMD_GETFAMILY: u8 = 3;
 const CTRL_ATTR_FAMILY_ID: u16 = 1;
@@ -69,6 +71,7 @@ impl Genl {
         let mut family_name = name.as_bytes().to_vec();
         family_name.push(0);
         let replies = genl.transact(
+            NLM_F_ACK,
             CTRL_CMD_GETFAMILY,
             &Attrs::default().bytes(CTRL_ATTR_FAMILY_NAME, &family_name),
         )?;
@@ -83,19 +86,24 @@ impl Genl {
 
     /// Sends command `cmd` and waits for the kernel's acknowledgement.
     pub(crate) fn request(&mut self, cmd: u8, attrs: &Attrs) -> io::Result<()> {
-        self.transact(cmd, attrs).map(drop)
+        self.transact(NLM_F_ACK, cmd, attrs).map(drop)
+    }
+
+    /// Sends dump command `cmd` and returns the attribute payloads of all replies.
+    pub(crate) fn dump(&mut self, cmd: u8, attrs: &Attrs) -> io::Result<Vec<Vec<u8>>> {
+        self.transact(NLM_F_DUMP, cmd, attrs)
     }
 
     /// Sends a request and returns the attribute payloads of all replies before the
-    /// acknowledgement.
-    fn transact(&mut self, cmd: u8, attrs: &Attrs) -> io::Result<Vec<Vec<u8>>> {
+    /// acknowledgement or the end of the dump.
+    fn transact(&mut self, flags: u16, cmd: u8, attrs: &Attrs) -> io::Result<Vec<Vec<u8>>> {
         self.seq = self.seq.wrapping_add(1);
         let len = u32::try_from(HEADER_LEN + attrs.0.len())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let mut msg = Vec::with_capacity(HEADER_LEN + attrs.0.len());
         msg.extend_from_slice(&len.to_ne_bytes());
         msg.extend_from_slice(&self.family.to_ne_bytes());
-        msg.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
+        msg.extend_from_slice(&(NLM_F_REQUEST | flags).to_ne_bytes());
         msg.extend_from_slice(&self.seq.to_ne_bytes());
         msg.extend_from_slice(&0u32.to_ne_bytes());
         msg.extend_from_slice(&[cmd, 1, 0, 0]);
@@ -123,6 +131,9 @@ impl Genl {
                 if seq != self.seq {
                     continue;
                 }
+                if kind == NLMSG_DONE {
+                    return Ok(replies);
+                }
                 if kind == NLMSG_ERROR {
                     let code = body
                         .get(..4)
@@ -142,7 +153,7 @@ impl Genl {
 }
 
 /// Iterates over the attributes in `buf` as `(type, payload)`.
-fn attrs(mut buf: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+pub(crate) fn attrs(mut buf: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     std::iter::from_fn(move || {
         let len = usize::from(u16::from_ne_bytes([*buf.first()?, *buf.get(1)?]));
         let kind = u16::from_ne_bytes([*buf.get(2)?, *buf.get(3)?]) & 0x3fff;

@@ -83,7 +83,7 @@ WPA3-only and enterprise networks are not supported.
    mkdir -p .crazy && printf '%s\n' 'the passphrase' > .crazy/wifi-passphrase
    ```
 
-`brcmfmac-cyw` is the vendor module of the Pi 3 and Zero 2 W chips. The driver usually loads
-it with `modprobe`, which crazyOS does not have, so it must be listed.
-
 4. Build and flash as above. The console shows `wlan0: joined "home"`, then the DHCP address.
+
+`brcmfmac` loads its vendor module with `modprobe`, which crazyOS does not have, so it must be
+listed: `brcmfmac-cyw` for the Pi 3B and Zero 2 W, `brcmfmac-wcc` for the Pi 3B+ and 3A+.

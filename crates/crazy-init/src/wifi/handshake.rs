@@ -86,14 +86,13 @@ pub(crate) struct Supplicant {
 }
 
 impl Supplicant {
-    /// Starts a handshake for station address `own` with the pairwise master key `pmk` and the
-    /// random nonce `snonce`.
-    pub(crate) fn new(pmk: [u8; 32], own: [u8; 6], snonce: [u8; 32]) -> Self {
+    /// Starts a handshake for station address `own` with the pairwise master key `pmk`.
+    pub(crate) fn new(pmk: [u8; 32], own: [u8; 6]) -> Self {
         Self {
             pmk,
             own,
             anonce: None,
-            snonce,
+            snonce: [0; 32],
             candidate: None,
             ptk: None,
             replay: None,
@@ -102,14 +101,23 @@ impl Supplicant {
         }
     }
 
-    /// Handles an EAPOL frame from access point `aa`. Returns `Ok(None)` for frames that need
-    /// no answer, and an error for invalid ones.
-    pub(crate) fn handle(&mut self, aa: [u8; 6], frame: &[u8]) -> Result<Option<Reply>, String> {
+    /// Handles an EAPOL frame from access point `aa`. `nonce` returns a fresh random nonce and
+    /// is called once per 4-way handshake. Returns `Ok(None)` for frames that need no answer, and
+    /// an error for invalid ones.
+    pub(crate) fn handle(
+        &mut self,
+        aa: [u8; 6],
+        frame: &[u8],
+        nonce: impl FnOnce() -> Result<[u8; 32], String>,
+    ) -> Result<Option<Reply>, String> {
         if frame.len() < DATA || frame[1] != 3 || frame[4] != 2 {
             return Ok(None);
         }
         let body_len = usize::from(u16::from_be_bytes([frame[2], frame[3]]));
-        let frame = frame.get(..4 + body_len).ok_or("truncated EAPOL frame")?;
+        let frame = frame
+            .get(..4 + body_len)
+            .filter(|f| f.len() >= DATA)
+            .ok_or("truncated EAPOL frame")?;
         let info = u16::from_be_bytes([frame[KEY_INFO], frame[KEY_INFO + 1]]);
         if info & 7 != KEY_DESC_VERSION {
             return Err(format!("unsupported key descriptor version {}", info & 7));
@@ -126,7 +134,11 @@ impl Supplicant {
         if info & PAIRWISE != 0 && info & ACK != 0 && info & MIC == 0 {
             // Message 1: derive a PTK candidate and answer with message 2.
             let anonce: [u8; 32] = field(frame, NONCE);
-            self.anonce = Some(anonce);
+            // A retransmitted message 1 keeps the nonce, a new handshake gets a new one.
+            if self.anonce != Some(anonce) {
+                self.snonce = nonce()?;
+                self.anonce = Some(anonce);
+            }
             let ptk = derive_ptk(&self.pmk, aa, self.own, &anonce, &self.snonce);
             let reply = key_frame(PAIRWISE | MIC, counter, &self.snonce, &RSN_IE, ptk.kck());
             self.candidate = Some(ptk);
@@ -277,10 +289,14 @@ fn gtk(data: &[u8], rsc: [u8; 8]) -> Result<GroupKey, String> {
         }
         let body = tail.get(..len).ok_or("truncated key data element")?;
         if *kind == 0xdd && len >= 6 && body[..4] == [0x00, 0x0f, 0xac, 1] {
+            let idx = body[4] & 3;
+            if idx == 0 || body.len() != 6 + 16 {
+                return Err("invalid group key".to_owned());
+            }
             let mut seq = [0u8; 6];
             seq.copy_from_slice(&rsc[..6]);
             return Ok(GroupKey {
-                idx: body[4] & 3,
+                idx,
                 key: body[6..].to_vec(),
                 rsc: seq,
             });
@@ -338,14 +354,36 @@ mod tests {
         out
     }
 
+    fn no_nonce() -> Result<[u8; 32], String> {
+        Err("unexpected nonce request".to_owned())
+    }
+
+    #[test]
+    fn ignores_malformed_frames() {
+        let mut sta = Supplicant::new([7; 32], SPA);
+        for body_len in [0u16, 94, 95, 200] {
+            let mut frame = ap_frame(PAIRWISE, 1, &[1; 32], &[], &[]);
+            frame[2..4].copy_from_slice(&body_len.to_be_bytes());
+            let _ = sta.handle(AA, &frame, || Ok([9; 32]));
+        }
+        let mut long_data = ap_frame(PAIRWISE, 1, &[1; 32], &[], &[]);
+        long_data[DATA_LEN..DATA].copy_from_slice(&500u16.to_be_bytes());
+        assert!(sta.handle(AA, &long_data, || Ok([9; 32])).is_err());
+        assert_eq!(sta.handle(AA, &[1, 3, 0], no_nonce), Ok(None));
+    }
+
     #[test]
     fn completes_handshakes() {
         let pmk = [7u8; 32];
         let anonce = [1u8; 32];
-        let mut sta = Supplicant::new(pmk, SPA, [9; 32]);
+        let mut sta = Supplicant::new(pmk, SPA);
 
         let msg2 = sta
-            .handle(AA, &ap_frame(PAIRWISE, 1, &anonce, &[], &[]))
+            .handle(
+                AA,
+                &ap_frame(PAIRWISE, 1, &anonce, &[], &[]),
+                || Ok([9; 32]),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(&msg2.frame[NONCE..NONCE + 32], &[9; 32]);
@@ -361,7 +399,7 @@ mod tests {
             &wrapped_gtk(ptk.kek(), 1, &gtk),
             ptk.kck(),
         );
-        let msg4 = sta.handle(AA, &msg3).unwrap().unwrap();
+        let msg4 = sta.handle(AA, &msg3, no_nonce).unwrap().unwrap();
         assert!(msg4.complete);
         assert_eq!(msg4.pairwise, Some(ptk.tk()));
         assert_eq!(
@@ -372,7 +410,7 @@ mod tests {
 
         // A replayed message 3 is dropped. A retransmitted one with a new counter is answered
         // without reinstalling the keys.
-        assert_eq!(sta.handle(AA, &msg3).unwrap(), None);
+        assert_eq!(sta.handle(AA, &msg3, no_nonce).unwrap(), None);
         let mut again = msg3.clone();
         again[REPLAY + 7] = 3;
         let mic = hmac_sha1(
@@ -384,7 +422,7 @@ mod tests {
             }],
         );
         again[MIC_AT..MIC_AT + 16].copy_from_slice(&mic[..16]);
-        let reply = sta.handle(AA, &again).unwrap().unwrap();
+        let reply = sta.handle(AA, &again, no_nonce).unwrap().unwrap();
         assert_eq!((reply.pairwise, reply.group), (None, None));
 
         let new_gtk = [6u8; 16];
@@ -395,7 +433,7 @@ mod tests {
             &wrapped_gtk(ptk.kek(), 2, &new_gtk),
             ptk.kck(),
         );
-        let group2 = sta.handle(AA, &group1).unwrap().unwrap();
+        let group2 = sta.handle(AA, &group1, no_nonce).unwrap().unwrap();
         assert_eq!(
             group2.group.map(|g| (g.idx, g.key)),
             Some((2, new_gtk.to_vec()))
@@ -406,9 +444,13 @@ mod tests {
     #[test]
     fn rejects_wrong_passphrase() {
         let anonce = [1u8; 32];
-        let mut sta = Supplicant::new([8u8; 32], SPA, [9; 32]);
-        sta.handle(AA, &ap_frame(PAIRWISE, 1, &anonce, &[], &[]))
-            .unwrap();
+        let mut sta = Supplicant::new([8u8; 32], SPA);
+        sta.handle(
+            AA,
+            &ap_frame(PAIRWISE, 1, &anonce, &[], &[]),
+            || Ok([9; 32]),
+        )
+        .unwrap();
         let ptk = derive_ptk(&[7u8; 32], AA, SPA, &anonce, &[9; 32]);
         let msg3 = ap_frame(
             PAIRWISE | MIC | INSTALL | SECURE | ENCRYPTED,
@@ -417,6 +459,6 @@ mod tests {
             &wrapped_gtk(ptk.kek(), 1, &[5; 16]),
             ptk.kck(),
         );
-        assert!(sta.handle(AA, &msg3).is_err());
+        assert!(sta.handle(AA, &msg3, no_nonce).is_err());
     }
 }
