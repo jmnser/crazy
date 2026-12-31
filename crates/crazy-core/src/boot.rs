@@ -163,6 +163,7 @@ pub fn decide(
         // Someone pointed config.txt at the other slot by hand. Accept it.
         let mut next = state.clone();
         next.committed = current;
+        next.last_failed = next.last_failed.filter(|&failed| failed != current);
         return (BootDecision::Normal, Some(next));
     };
 
@@ -177,7 +178,11 @@ pub fn decide(
         // that evidence, a missing tryboot flag is more likely a firmware that does not report it,
         // so the slot still has to prove itself.
         if !tryboot && config_slot == Some(trial) {
-            return (BootDecision::Normal, Some(BootState::new(trial)));
+            let next = BootState {
+                last_failed: state.last_failed.filter(|&failed| failed != trial),
+                ..BootState::new(trial)
+            };
+            return (BootDecision::Normal, Some(next));
         }
         return (BootDecision::Trial, None);
     }
@@ -301,6 +306,16 @@ mod tests {
         let (d, next) = decide(&state, Slot::B, Board::Pi4, false, Some(Slot::B));
         assert_eq!(d, BootDecision::Normal);
         assert_eq!(next.unwrap().committed, Slot::B);
+
+        // Switching to the slot that last failed clears the failure. Another slot's stays.
+        let failed = |slot| BootState {
+            last_failed: Some(slot),
+            ..BootState::new(Slot::A)
+        };
+        let (_, next) = decide(&failed(Slot::B), Slot::B, Board::Pi4, false, Some(Slot::B));
+        assert_eq!(next.unwrap().last_failed, None);
+        let (_, next) = decide(&failed(Slot::A), Slot::B, Board::Pi4, false, Some(Slot::B));
+        assert_eq!(next.unwrap().last_failed, Some(Slot::A));
     }
 
     #[test]
@@ -336,6 +351,14 @@ mod tests {
         );
         assert_eq!(d, BootDecision::Normal);
         assert_eq!(next.unwrap(), BootState::new(Slot::B));
+
+        // The other slot's failure survives the commit.
+        let failed_a = BootState {
+            last_failed: Some(Slot::A),
+            ..trial(Slot::A, 0)
+        };
+        let (_, next) = decide(&failed_a, Slot::B, Board::Pi4, false, Some(Slot::B));
+        assert_eq!(next.unwrap().last_failed, Some(Slot::A));
     }
 
     #[test]
