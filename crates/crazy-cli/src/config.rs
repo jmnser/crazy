@@ -269,13 +269,13 @@ impl Config {
         if !self.kernel.modules.is_empty() && self.kernel.modules_dir.is_none() {
             bail!("kernel.modules needs kernel.modules_dir");
         }
-        let mut sysctl_paths = std::collections::HashSet::new();
+        let mut sysctl_paths = std::collections::HashMap::new();
         for (key, value) in &self.sysctl {
             let Some(path) = crazy_core::config::sysctl_path(key) else {
                 bail!("sysctl {key:?} is not a valid kernel parameter name");
             };
-            if !sysctl_paths.insert(path) {
-                bail!("sysctl {key:?} names the same parameter as another key");
+            if let Some(other) = sysctl_paths.insert(path, key) {
+                bail!("sysctl {key:?} and {other:?} name the same parameter");
             }
             if value.is_empty() || value.chars().any(char::is_control) {
                 bail!("sysctl {key}: the value must be one non-empty line");
@@ -413,6 +413,7 @@ mod tests {
         assert!(parse(&format!("{base}[sysctl]\n\"net/../x\" = \"1\"\n")).is_err());
         assert!(parse(&format!("{base}[sysctl]\n\"kernel.x\" = \"1\\n2\"\n")).is_err());
         assert!(parse(&format!("{base}[sysctl]\n\"kernel.x\" = \"\"\n")).is_err());
+        assert!(parse(&format!("{base}[sysctl]\n\"kernel.x\" = \"1\\t2\"\n")).is_err());
         assert!(
             parse(&format!(
                 "{base}[sysctl]\n\"net.ipv4.x\" = \"1\"\n\"net/ipv4/x\" = \"0\"\n"
