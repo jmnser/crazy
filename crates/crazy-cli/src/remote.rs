@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use crazy_core::api::{Status, UpdateResponse};
+use crazy_core::api::{PairRequest, Status, UpdateResponse};
 use crazy_core::boot::Slot;
 
 /// A device reachable over HTTP.
@@ -64,6 +64,20 @@ impl Device {
             .send_empty()
             .with_context(|| format!("POST {}{path}", self.base))?;
         Ok(Self::check(path, resp)?.body_mut().read_to_string()?)
+    }
+
+    /// Sends a pairing code with the hash of a new token. The token itself is not sent.
+    pub(crate) fn pair(&self, code: &str, token_sha256: &str) -> Result<()> {
+        let resp = self
+            .agent
+            .post(format!("{}/api/pair", self.base))
+            .send_json(PairRequest {
+                code: code.to_owned(),
+                token_sha256: token_sha256.to_owned(),
+            })
+            .with_context(|| format!("POST {}/api/pair", self.base))?;
+        Self::check("/api/pair", resp)?;
+        Ok(())
     }
 
     pub(crate) fn status(&self) -> Result<Status> {

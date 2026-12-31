@@ -201,6 +201,10 @@ pub(crate) fn mount_disk(disk: &BootDisk) -> (bool, bool) {
 /// File on the boot partition from which an image built without a token takes it.
 const TOKEN_FILE: &str = "token.txt";
 
+/// File in the persistent partition that keeps the hash of a token from [`TOKEN_FILE`] or
+/// from pairing.
+pub(crate) const TOKEN_STORE: &str = "token.sha256";
+
 /// Shortest token accepted from [`TOKEN_FILE`], in bytes. `crazy token` writes 64.
 const MIN_TOKEN_LEN: usize = 32;
 /// Largest [`TOKEN_FILE`] accepted, in bytes.
@@ -217,7 +221,7 @@ pub(crate) fn provisioned_token(boot: &Path, perm: Option<&Path>) -> Option<Stri
             warn!("no persistent partition, {TOKEN_FILE} is used for this boot only");
             return Some(hash);
         };
-        let stored = perm.join("token.sha256");
+        let stored = perm.join(TOKEN_STORE);
         match write_synced(&stored, hash.as_bytes()) {
             Ok(()) => {
                 info!("stored the access token from {TOKEN_FILE}");
@@ -228,11 +232,14 @@ pub(crate) fn provisioned_token(boot: &Path, perm: Option<&Path>) -> Option<Stri
         }
         return Some(hash);
     }
-    let hash = perm.and_then(|p| fs::read_to_string(p.join("token.sha256")).ok());
+    let hash = perm
+        .and_then(|p| fs::read_to_string(p.join(TOKEN_STORE)).ok())
+        .map(|h| h.trim().to_owned())
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
     if hash.is_none() {
-        warn!("no access token, the API stays locked until {TOKEN_FILE} is on the boot partition");
+        warn!("no access token, the API stays locked until pairing or {TOKEN_FILE}");
     }
-    hash.map(|h| h.trim().to_owned())
+    hash
 }
 
 /// Erases a [`TOKEN_FILE`] that an image with its own token ignores.
@@ -292,7 +299,7 @@ fn erase(path: &Path) {
     }
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut file = fs::OpenOptions::new()

@@ -1,6 +1,7 @@
 //! State shared between init's tasks and the HTTP server.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -39,6 +40,12 @@ pub(crate) struct State {
     pub update_lock: Mutex<()>,
     /// Set once a reboot or power-off has started.
     pub shutting_down: std::sync::atomic::AtomicBool,
+    /// The pairing code while the device has no access token.
+    pub pairing: Mutex<Option<crate::pairing::Code>>,
+    /// Where a token hash from pairing is kept, if the persistent partition is mounted.
+    pub token_store: Option<PathBuf>,
+    /// Hex SHA-256 of the access token. Empty until the device is paired.
+    token_sha256: Mutex<String>,
     network: watch::Sender<bool>,
     clock: watch::Sender<bool>,
     addresses: Mutex<BTreeMap<String, String>>,
@@ -51,8 +58,17 @@ impl State {
         init_log: SharedLog,
         services: Vec<std::sync::Arc<Service>>,
         boot: BootInfo,
+        token_store: Option<PathBuf>,
     ) -> Self {
+        let token_sha256 = config.http.token_sha256.clone();
         Self {
+            pairing: Mutex::new(if token_sha256.is_empty() {
+                crate::pairing::Code::new()
+            } else {
+                None
+            }),
+            token_store,
+            token_sha256: Mutex::new(token_sha256),
             hostname: config.hostname.clone(),
             network: watch::Sender::new(config.network.dhcp.is_empty()),
             clock: watch::Sender::new(config.ntp_servers.is_empty()),
@@ -65,6 +81,16 @@ impl State {
             addresses: Mutex::new(BTreeMap::new()),
             boot: Mutex::new(boot),
         }
+    }
+
+    /// Hex SHA-256 of the access token, empty while the device waits for pairing.
+    pub(crate) fn token_sha256(&self) -> String {
+        lock(&self.token_sha256).clone()
+    }
+
+    /// Locks the token hash, for pairing.
+    pub(crate) fn token_sha256_mut(&self) -> MutexGuard<'_, String> {
+        lock(&self.token_sha256)
     }
 
     /// Records an interface address and marks the network as ready.

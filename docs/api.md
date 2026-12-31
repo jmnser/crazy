@@ -1,7 +1,7 @@
 # HTTP API
 
 Every request needs the access token as `Authorization: Bearer <token>`, or as the password of
-HTTP Basic auth.
+HTTP Basic auth. The exception is `POST /api/pair`.
 
 | Method and path | Purpose |
 |-----------------|---------|
@@ -15,3 +15,4 @@ HTTP Basic auth.
 | `POST /api/reboot` | Reboot |
 | `POST /api/poweroff` | Power off |
 | `GET /metrics` | Prometheus metrics |
+| `POST /api/pair` | Set the token of a device without one: JSON [`PairRequest`](../crates/crazy-core/src/api.rs) with the code from its console and the token's SHA-256. `403` for a wrong code, `429` while the client waits after one (up to a minute, longer while many clients wait), `400` for a malformed hash or invalid JSON, `413`, `415` or `422` for another malformed request, `403` also for a cross-origin request, `409` once paired |

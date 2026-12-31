@@ -69,3 +69,12 @@ pub struct UpdateResponse {
     /// The slot the update was written to. Activate it and reboot to try it.
     pub slot: Slot,
 }
+
+/// Body of `POST /api/pair`, which sets the token of a device that shows a pairing code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRequest {
+    /// The code the device prints on its consoles.
+    pub code: String,
+    /// Hex SHA-256 of the new access token.
+    pub token_sha256: String,
+}
