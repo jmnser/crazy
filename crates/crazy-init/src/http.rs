@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, Request, State as AxumState};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State as AxumState};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -40,7 +40,10 @@ pub(crate) async fn serve(state: AppState) {
         match tokio::net::TcpListener::bind(addr).await {
             Ok(listener) => {
                 info!("HTTP API on {addr}");
-                if let Err(e) = axum::serve(listener, app.clone()).await {
+                let service = app
+                    .clone()
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>();
+                if let Err(e) = axum::serve(listener, service).await {
                     warn!("HTTP server: {e}");
                 }
             }
@@ -96,13 +99,14 @@ async fn auth(AxumState(state): AxumState<AppState>, request: Request, next: Nex
 
 async fn pair(
     AxumState(state): AxumState<AppState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     axum::Json(request): axum::Json<PairRequest>,
 ) -> Response {
     if cross_origin(&headers) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused\n").into_response();
     }
-    match pairing::pair(&state, &request.code, &request.token_sha256) {
+    match pairing::pair(&state, peer.ip(), &request.code, &request.token_sha256) {
         Ok(()) => (StatusCode::OK, "paired\n").into_response(),
         Err(PairError::Paired) => (
             StatusCode::CONFLICT,

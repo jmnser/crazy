@@ -55,8 +55,8 @@ Services run as uid and gid 1000 unless configured otherwise. Capabilities liste
   token. Either `crazy pair` sends the hash of a token with the one-time code the device prints
   on its consoles, or the device finds a `token.txt` on the boot partition. It stores the
   token's SHA-256 in `/perm`. Pairing needs someone who sees a console, so nobody else on the
-  network can claim the device unless they intercept its traffic. After a wrong code the device
-  waits before the next attempt, up to a minute. Anyone with access to the card can reset the
+  network can claim the device unless they intercept its traffic. After a wrong code that client
+  waits before its next attempt, up to a minute. Anyone with access to the card can reset the
   token with `token.txt`, as they can replace the whole image.
 * The API is plain HTTP. Use it on a trusted network or behind a VPN.
 * Updates are checked against the SHA-256 the client sends and replace the inactive slot only

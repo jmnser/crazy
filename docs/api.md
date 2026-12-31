@@ -15,4 +15,4 @@ HTTP Basic auth. The exception is `POST /api/pair`.
 | `POST /api/reboot` | Reboot |
 | `POST /api/poweroff` | Power off |
 | `GET /metrics` | Prometheus metrics |
-| `POST /api/pair` | Set the token of a device without one: JSON [`PairRequest`](../crates/crazy-core/src/api.rs) with the code from its console and the token's SHA-256. `403` for a wrong code, `409` once paired |
+| `POST /api/pair` | Set the token of a device without one: JSON [`PairRequest`](../crates/crazy-core/src/api.rs) with the code from its console and the token's SHA-256. `403` for a wrong code, `429` while the client waits after one (up to a minute), `400` for a malformed hash, `409` once paired |

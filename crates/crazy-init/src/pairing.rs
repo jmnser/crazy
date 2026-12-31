@@ -2,7 +2,10 @@
 //! and `crazy pair` sends the code with the SHA-256 of a new token. Only someone who can see a
 //! console can set the token, and the token itself does not cross the network.
 
+use std::collections::HashMap;
 use std::io::Write as _;
+use std::net::IpAddr;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,9 +16,12 @@ use crate::state::{State, lock};
 /// Code characters, without the easily confused 0, O, 1 and I. Eight of them give 40 bits.
 const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 8;
-/// Longest wait between attempts after wrong codes. The wait doubles from one second, so
-/// guessing 40 bits takes far longer than any device stays unpaired.
+/// Longest wait between a client's attempts after wrong codes. The wait doubles from one
+/// second, so guessing 40 bits takes far longer than any device stays unpaired.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Clients whose wrong attempts are remembered. New clients beyond it have to wait, so many
+/// spoofed addresses cannot guess faster.
+const MAX_CLIENTS: usize = 256;
 /// How often the code is printed again, for consoles attached after boot.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(60);
 
@@ -31,13 +37,19 @@ pub(crate) enum PairError {
     BadHash,
 }
 
-/// The pairing code of this boot and the wrong attempts against it. The code never changes,
-/// so nobody can make the one on the console stale.
+/// The pairing code of this boot and the wrong attempts against it, per client. The code never
+/// changes and each client waits only for its own mistakes, so nobody else on the network can
+/// keep the owner from pairing.
 #[derive(Debug)]
 pub(crate) struct Code {
     value: String,
+    clients: HashMap<IpAddr, Attempts>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Attempts {
     failures: u32,
-    next_attempt: Instant,
+    next: Instant,
 }
 
 impl Code {
@@ -55,8 +67,7 @@ impl Code {
             .collect();
         Some(Self {
             value: code,
-            failures: 0,
-            next_attempt: Instant::now(),
+            clients: HashMap::new(),
         })
     }
 
@@ -81,8 +92,13 @@ impl Code {
     }
 }
 
-/// Sets the token hash if `code` is the current pairing code.
-pub(crate) fn pair(state: &State, code: &str, token_sha256: &str) -> Result<(), PairError> {
+/// Sets the token hash if `code`, sent by `client`, is the current pairing code.
+pub(crate) fn pair(
+    state: &State,
+    client: IpAddr,
+    code: &str,
+    token_sha256: &str,
+) -> Result<(), PairError> {
     let mut token = state.token_sha256_mut();
     if !token.is_empty() {
         return Err(PairError::Paired);
@@ -95,13 +111,24 @@ pub(crate) fn pair(state: &State, code: &str, token_sha256: &str) -> Result<(), 
         return Err(PairError::WrongCode);
     };
     let now = Instant::now();
-    if now < current.next_attempt {
+    // A client is forgotten once it has made no mistake for ten maximum waits.
+    current
+        .clients
+        .retain(|_, a| now < a.next + 10 * MAX_BACKOFF);
+    if current.clients.len() >= MAX_CLIENTS && !current.clients.contains_key(&client) {
+        return Err(PairError::TooSoon);
+    }
+    if current.clients.get(&client).is_some_and(|a| now < a.next) {
         return Err(PairError::TooSoon);
     }
     if !current.matches(code) {
-        current.failures = current.failures.saturating_add(1);
-        let backoff = Duration::from_secs(1 << (current.failures - 1).min(6)).min(MAX_BACKOFF);
-        current.next_attempt = now + backoff;
+        let attempts = current.clients.entry(client).or_insert(Attempts {
+            failures: 0,
+            next: now,
+        });
+        attempts.failures = attempts.failures.saturating_add(1);
+        attempts.next =
+            now + Duration::from_secs(1 << (attempts.failures - 1).min(6)).min(MAX_BACKOFF);
         return Err(PairError::WrongCode);
     }
     let hash = token_sha256.to_ascii_lowercase();
@@ -135,7 +162,12 @@ pub(crate) async fn announce(state: Arc<State>) {
         }
         let line = format!("pairing code {code}, pair with: crazy pair -a {address} {code}");
         info!("{line}");
-        if let Ok(mut screen) = std::fs::OpenOptions::new().write(true).open("/dev/tty1") {
+        // Non-blocking, so a screen stopped with Ctrl-S or Scroll Lock cannot stall init.
+        let screen = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open("/dev/tty1");
+        if let Ok(mut screen) = screen {
             let _ = writeln!(screen, "{line}");
         }
         tokio::time::sleep(ANNOUNCE_EVERY).await;
@@ -181,16 +213,22 @@ mod tests {
         let hash = "ab".repeat(32);
         let code = || lock(&state.pairing).as_ref().unwrap().value.clone();
 
-        assert_eq!(pair(&state, &code(), "abc"), Err(PairError::BadHash));
         let first = code();
-        assert_eq!(pair(&state, "WRONG-CODE", &hash), Err(PairError::WrongCode));
-        // Until the wait ends, even the right code is refused unchecked.
-        assert_eq!(pair(&state, &first, &hash), Err(PairError::TooSoon));
+        let (owner, other) = (IpAddr::from([10, 0, 0, 2]), IpAddr::from([10, 0, 0, 3]));
+        assert_eq!(pair(&state, other, &first, "abc"), Err(PairError::BadHash));
+        assert_eq!(
+            pair(&state, other, "WRONG-CODE", &hash),
+            Err(PairError::WrongCode)
+        );
+        // Until its wait ends, that client is refused unchecked, even with the right code.
+        assert_eq!(pair(&state, other, &first, &hash), Err(PairError::TooSoon));
         assert_eq!(code(), first, "wrong codes do not change the code");
-        lock(&state.pairing).as_mut().unwrap().next_attempt = Instant::now();
-        assert_eq!(pair(&state, &first, &hash.to_ascii_uppercase()), Ok(()));
+        assert_eq!(
+            pair(&state, owner, &first, &hash.to_ascii_uppercase()),
+            Ok(())
+        );
         assert_eq!(state.token_sha256(), hash);
         assert_eq!(std::fs::read_to_string(&store).unwrap(), hash);
-        assert_eq!(pair(&state, &first, &hash), Err(PairError::Paired));
+        assert_eq!(pair(&state, owner, &first, &hash), Err(PairError::Paired));
     }
 }
