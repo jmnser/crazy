@@ -203,17 +203,17 @@ fn run(cli: Cli) -> Result<()> {
         } => flash::flash(&image, &device, force),
         Cmd::Update { device, no_reboot } => update(&device, no_reboot),
         Cmd::Status { device } => {
-            let (_, dev) = connect(&device)?;
+            let dev = device_only(&device)?;
             print_status(&dev.status()?);
             Ok(())
         }
         Cmd::Logs { service, device } => {
-            let (_, dev) = connect(&device)?;
+            let dev = device_only(&device)?;
             out!("{}", dev.logs(service.as_deref())?.trim_end());
             Ok(())
         }
         Cmd::Reboot { device } => {
-            let (_, dev) = connect(&device)?;
+            let dev = device_only(&device)?;
             dev.post("/api/reboot")?;
             out!("rebooting");
             Ok(())
@@ -232,13 +232,19 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
+/// The token in `CRAZY_TOKEN`, if set.
+fn env_token() -> Result<Option<String>> {
+    match std::env::var("CRAZY_TOKEN") {
+        Ok(token) if token.trim().is_empty() => bail!("CRAZY_TOKEN is empty"),
+        Ok(token) => Ok(Some(token.trim().to_owned())),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Reads the access token, creating it if `create` is set and none exists.
 fn token(config: &Config, create: bool) -> Result<String> {
-    if let Ok(token) = std::env::var("CRAZY_TOKEN") {
-        if token.trim().is_empty() {
-            bail!("CRAZY_TOKEN is empty");
-        }
-        return Ok(token.trim().to_owned());
+    if let Some(token) = env_token()? {
+        return Ok(token);
     }
     let path = config.state_dir().join("token");
     match fs::read_to_string(&path) {
@@ -333,6 +339,17 @@ fn build(config: &Config, output: &Path, with_token: bool) -> Result<()> {
     assemble::write_image(config, &slot, output, u32::from_le_bytes(sig))?;
     out!("wrote {} (version {})", output.display(), info.version);
     Ok(())
+}
+
+/// Connects for commands that only talk to the device. With `--address` and `CRAZY_TOKEN`,
+/// they work without a `crazy.toml`.
+fn device_only(args: &DeviceArgs) -> Result<Device> {
+    if let Some(address) = &args.address
+        && let Some(token) = env_token()?
+    {
+        return Ok(Device::new(address, &token));
+    }
+    connect(args).map(|(_, device)| device)
 }
 
 fn connect(args: &DeviceArgs) -> Result<(Config, Device)> {
