@@ -19,8 +19,8 @@ const CODE_LEN: usize = 8;
 /// Longest wait between a client's attempts after wrong codes. The wait doubles from one
 /// second, so guessing 40 bits takes far longer than any device stays unpaired.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// Clients whose wrong attempts are remembered. New clients beyond it have to wait, so many
-/// spoofed addresses cannot guess faster.
+/// Clients whose wrong attempts are remembered. Clients beyond it share one wait, so many
+/// addresses can neither guess faster nor keep everyone else out.
 const MAX_CLIENTS: usize = 256;
 /// How often the code is printed again, for consoles attached after boot.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(60);
@@ -38,8 +38,8 @@ pub(crate) enum PairError {
 }
 
 /// The pairing code of this boot and the wrong attempts against it, per client. The code never
-/// changes and each client waits only for its own mistakes, so nobody else on the network can
-/// keep the owner from pairing.
+/// changes and a client waits for its own mistakes, so others on the network can at most slow
+/// the owner down.
 #[derive(Debug)]
 pub(crate) struct Code {
     value: String,
@@ -115,8 +115,9 @@ pub(crate) fn pair(
     current
         .clients
         .retain(|_, a| now < a.next + 10 * MAX_BACKOFF);
+    let mut client = client_key(client);
     if current.clients.len() >= MAX_CLIENTS && !current.clients.contains_key(&client) {
-        return Err(PairError::TooSoon);
+        client = IpAddr::from([0u8; 16]);
     }
     if current.clients.get(&client).is_some_and(|a| now < a.next) {
         return Err(PairError::TooSoon);
@@ -144,6 +145,18 @@ pub(crate) fn pair(
     Ok(())
 }
 
+/// The key a client's attempts count against: an IPv4 address, or the /64 network of an IPv6
+/// address, which one host can fill with addresses.
+fn client_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+            || IpAddr::from((v6.to_bits() >> 64 << 64).to_be_bytes()),
+            IpAddr::V4,
+        ),
+        IpAddr::V4(_) => ip,
+    }
+}
+
 /// Prints the pairing code with the command that uses it until the device is paired. Init logs
 /// to the last `console=` only, so the line also goes to the screen.
 pub(crate) async fn announce(state: Arc<State>) {
@@ -168,7 +181,7 @@ pub(crate) async fn announce(state: Arc<State>) {
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open("/dev/tty1");
         if let Ok(mut screen) = screen {
-            let _ = writeln!(screen, "{line}");
+            let _ = screen.write(format!("{line}\n").as_bytes());
         }
         tokio::time::sleep(ANNOUNCE_EVERY).await;
     }
@@ -188,6 +201,14 @@ mod tests {
         assert!(code.matches(&code.value));
         assert!(!code.matches(&code.value[1..]));
         assert!(!code.matches(""));
+    }
+
+    #[test]
+    fn groups_ipv6_clients_by_network() {
+        let host = |s: &str| client_key(s.parse().unwrap());
+        assert_eq!(host("2001:db8::1"), host("2001:db8::ffff:2"));
+        assert_ne!(host("2001:db8::1"), host("2001:db8:0:1::1"));
+        assert_eq!(host("::ffff:10.0.0.2"), host("10.0.0.2"));
     }
 
     #[test]

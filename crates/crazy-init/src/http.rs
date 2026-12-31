@@ -123,7 +123,7 @@ async fn pair(
         }
         Err(PairError::TooSoon) => (
             StatusCode::TOO_MANY_REQUESTS,
-            "wait after a wrong pairing code, at most a minute\n",
+            "wait after a wrong pairing code, usually at most a minute\n",
         )
             .into_response(),
     }
